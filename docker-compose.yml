@@ -1,0 +1,30 @@
+# docker compose up -d                  -> API on http://127.0.0.1:8080 (ML classifier)
+# docker compose --profile watch up -d  -> also follow the manager's alerts.json
+services:
+  api:
+    build: .
+    image: llm-alert-triage:local
+    environment:
+      TRIAGE_CLASSIFIER: ${TRIAGE_CLASSIFIER:-ml}
+      TRIAGE_API_TOKEN: ${TRIAGE_API_TOKEN:-}
+      TRIAGE_LLM_BASE_URL: ${TRIAGE_LLM_BASE_URL:-}
+      TRIAGE_LLM_MODEL: ${TRIAGE_LLM_MODEL:-}
+      TRIAGE_LLM_API_KEY: ${TRIAGE_LLM_API_KEY:-}
+    ports:
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+
+  watcher:
+    profiles: ["watch"]
+    image: llm-alert-triage:local
+    depends_on: [api]
+    command: ["watch", "/alerts/alerts.json", "--out", "/out/triage.json", "--min-level", "${TRIAGE_MIN_LEVEL:-7}"]
+    environment:
+      TRIAGE_CLASSIFIER: ${TRIAGE_CLASSIFIER:-ml}
+    # alerts.json is readable by the wazuh group only: pass its id (getent group wazuh).
+    group_add:
+      - "${WAZUH_GID:-999}"
+    volumes:
+      - ${WAZUH_ALERTS_DIR:-/var/ossec/logs/alerts}:/alerts:ro
+      - ./reports:/out
+    restart: unless-stopped

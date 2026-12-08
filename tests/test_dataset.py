@@ -34,8 +34,9 @@ def test_every_example_has_a_rationale(golden):
     assert all(len(ex.rationale) > 20 for ex in golden)
 
 
-def test_only_documentation_ip_addresses():
-    text = GOLDEN.read_text()
+@pytest.mark.parametrize("path", [GOLDEN, GOLDEN.parents[2] / "examples" / "alerts.json"])
+def test_only_documentation_ip_addresses(path):
+    text = path.read_text()
     for ip in IPV4.findall(text):
         if ip == "0.0.0.0":
             continue

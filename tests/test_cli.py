@@ -38,8 +38,8 @@ def test_classify_reads_stdin(monkeypatch, capsys, ssh_success_doc):
     lines = capsys.readouterr().out.strip().splitlines()
     assert len(lines) == 1
     result = json.loads(lines[0])
-    assert result["id"] == "1764666105.1"
-    assert result["label"] in {"actionable", "benign", "needs-context"}
+    assert result["alert"]["id"] == "1764666105.1"
+    assert result["triage"]["label"] in {"actionable", "benign", "needs-context"}
 
 
 def test_unknown_classifier_rejected():

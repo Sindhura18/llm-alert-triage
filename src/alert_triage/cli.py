@@ -1,4 +1,4 @@
-"""Command line: ``alert-triage classify | eval | compare | generate | train``."""
+"""Command line: ``alert-triage classify | watch | serve | eval | compare | generate | train``."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import argparse
 import contextlib
 import json
 import logging
+import os
+import signal
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -15,6 +17,7 @@ from alert_triage import classifiers, dataset, synth
 from alert_triage.config import DEFAULT_CONFIG, TriageContext
 from alert_triage.evaluation import evaluate, format_comparison, format_report
 from alert_triage.models import Alert, Label
+from alert_triage.service import Triage, follow, make_server, watch
 
 DEFAULT_DATASET = Path("data/eval/golden.jsonl")
 
@@ -23,28 +26,78 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "-c",
         "--classifier",
-        default="baseline",
+        default=os.environ.get("TRIAGE_CLASSIFIER", "baseline"),
         choices=sorted(classifiers.REGISTRY),
-        help="classifier to use (default: baseline)",
+        help="classifier to use (default: $TRIAGE_CLASSIFIER or baseline)",
     )
-    p.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="estate config (TOML)")
+    p.add_argument(
+        "--config",
+        type=Path,
+        default=Path(os.environ.get("TRIAGE_CONFIG", DEFAULT_CONFIG)),
+        help="estate config (TOML)",
+    )
 
 
 def cmd_classify(args: argparse.Namespace) -> int:
-    clf = classifiers.build(args.classifier, TriageContext.load(args.config))
+    triage = Triage(classifiers.build(args.classifier, TriageContext.load(args.config)))
     with contextlib.ExitStack() as stack:
         source = (
             sys.stdin
             if args.input == "-"
             else stack.enter_context(open(args.input, encoding="utf-8"))
         )
-        for line in source:
-            line = line.strip()
-            if not line:
-                continue
-            alert = Alert.from_json(line)
-            out = {"id": alert.id, **clf.classify(alert).to_dict()}
-            print(json.dumps(out))
+        stats = watch(triage, iter(source), sys.stdout)
+    if stats["skipped_invalid"]:
+        print(f"skipped {stats['skipped_invalid']} invalid lines", file=sys.stderr)
+    return 0
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    triage = Triage(
+        classifiers.build(args.classifier, TriageContext.load(args.config)),
+        include_alert=args.include_alert,
+    )
+    stopping = False
+
+    def stop(*_: Any) -> None:
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    lines = follow(args.alerts, from_start=args.from_start, stop=lambda: stopping)
+    with contextlib.ExitStack() as stack:
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            out = stack.enter_context(args.out.open("a", encoding="utf-8"))
+        else:
+            out = sys.stdout
+        print(
+            f"watching {args.alerts} with {triage.classifier.name}"
+            f" -> {args.out or 'stdout'} (Ctrl-C to stop)",
+            file=sys.stderr,
+        )
+        stats = watch(triage, lines, out, min_level=args.min_level)
+    print(f"stopped: {dict(stats)}", file=sys.stderr)
+    return 0
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    triage = Triage(classifiers.build(args.classifier, TriageContext.load(args.config)))
+    token = os.environ.get("TRIAGE_API_TOKEN") or None
+    server = make_server(triage, args.host, args.port, token)
+    signal.signal(signal.SIGTERM, lambda *_: server.shutdown())
+    print(
+        f"serving {triage.classifier.name} on http://{args.host}:{server.server_port}"
+        f" (auth {'on' if token else 'off'})",
+        file=sys.stderr,
+    )
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
     return 0
 
 
@@ -138,6 +191,27 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(p)
     p.add_argument("input", nargs="?", default="-", help="alerts.json (one alert per line)")
     p.set_defaults(func=cmd_classify)
+
+    p = sub.add_parser("watch", help="follow a Wazuh alerts.json and triage new alerts")
+    _add_common(p)
+    p.add_argument(
+        "alerts",
+        nargs="?",
+        type=Path,
+        default=Path("/var/ossec/logs/alerts/alerts.json"),
+        help="alerts file (default: /var/ossec/logs/alerts/alerts.json)",
+    )
+    p.add_argument("-o", "--out", type=Path, help="append results here (default: stdout)")
+    p.add_argument("--from-start", action="store_true", help="also triage existing alerts")
+    p.add_argument("--min-level", type=int, default=0, help="ignore alerts below this level")
+    p.add_argument("--include-alert", action="store_true", help="copy the full alert into output")
+    p.set_defaults(func=cmd_watch)
+
+    p = sub.add_parser("serve", help="HTTP API: POST /v1/classify, GET /healthz, /metrics")
+    _add_common(p)
+    p.add_argument("--host", default=os.environ.get("TRIAGE_HOST", "127.0.0.1"))
+    p.add_argument("--port", type=int, default=int(os.environ.get("TRIAGE_PORT", "8080")))
+    p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("eval", help="score a classifier against a labelled set")
     _add_common(p)
