@@ -6,7 +6,9 @@ without code changes. See ``config/triage.toml`` for the example lab.
 
 from __future__ import annotations
 
+import dataclasses
 import ipaddress
+import os
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,6 +22,8 @@ class TriageContext:
     trusted_networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = ()
     service_accounts: frozenset[str] = field(default_factory=frozenset)
     admin_accounts: frozenset[str] = field(default_factory=frozenset)
+    # IANA name; "night" and "maintenance window" are judged in this zone.
+    timezone: str = "UTC"
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> TriageContext:
@@ -30,15 +34,21 @@ class TriageContext:
             ),
             service_accounts=frozenset(estate.get("service_accounts", [])),
             admin_accounts=frozenset(estate.get("admin_accounts", [])),
+            timezone=str(estate.get("timezone", "UTC")),
         )
 
     @classmethod
     def load(cls, path: Path | str | None = None) -> TriageContext:
         path = Path(path) if path else DEFAULT_CONFIG
-        if not path.exists():
-            return cls()
-        with path.open("rb") as fh:
-            return cls.from_dict(tomllib.load(fh))
+        data: dict[str, Any] = {}
+        if path.exists():
+            with path.open("rb") as fh:
+                data = tomllib.load(fh)
+        ctx = cls.from_dict(data)
+        # Lets a container follow the host's zone without editing the file.
+        if tz := os.environ.get("TRIAGE_TIMEZONE"):
+            ctx = dataclasses.replace(ctx, timezone=tz)
+        return ctx
 
     def is_trusted_ip(self, ip: str | None) -> bool:
         if not ip:

@@ -9,7 +9,6 @@ RUN pip install --no-cache-dir ".[ml]"
 
 COPY config ./config
 COPY data ./data
-COPY examples ./examples
 
 # Train the ML model at build time so the image works offline out of the box.
 RUN alert-triage train ml --samples 5000 --seed 42 > /dev/null

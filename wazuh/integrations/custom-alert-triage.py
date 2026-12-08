@@ -52,6 +52,10 @@ def classify(alert: dict, url: str, token: str) -> dict:
 
 def build_event(alert: dict, result: dict) -> dict:
     rule = alert.get("rule") or {}
+    agent = alert.get("agent") or {}
+    host = agent.get("name", "")
+    if agent.get("id", "000") == "000":
+        host = (alert.get("predecoder") or {}).get("hostname") or host
     return {
         "integration": "alert-triage",
         "alert_triage": {
@@ -61,7 +65,8 @@ def build_event(alert: dict, result: dict) -> dict:
                 "rule_id": str(rule.get("id", "")),
                 "rule_level": rule.get("level", 0),
                 "description": rule.get("description", ""),
-                "agent": (alert.get("agent") or {}).get("name", ""),
+                "agent": agent.get("name", ""),
+                "host": host,
             },
         },
     }

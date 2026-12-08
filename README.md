@@ -2,7 +2,7 @@
 
 ![ci](https://github.com/Sindhura18/llm-alert-triage/actions/workflows/ci.yml/badge.svg)
 
-Triage for [Wazuh](https://wazuh.com) alerts. Each alert gets one label (`actionable`, `benign` or `needs-context`), a one-line reason and a confidence score. Classifiers are pluggable: an offline rule-based baseline, a machine-learning model and a small neural network trained on generated alerts, an LLM adapter for any OpenAI-compatible endpoint, and a cascade that only sends the hard alerts to the model. It runs against a live Wazuh manager (as an integration that writes verdicts back as Wazuh alerts, or as a watcher on `alerts.json`) or as an HTTP API. An evaluation harness scores every classifier on a labelled set and fails CI if quality drops.
+Triage for [Wazuh](https://wazuh.com) alerts. Each alert gets one label (`actionable`, `benign` or `needs-context`), a one-line reason and a confidence score. Classifiers are pluggable: an offline rule-based baseline, a machine-learning model and a small neural network trained on generated alerts, an LLM adapter for any OpenAI-compatible endpoint, and a cascade that only sends the hard alerts to the model. It runs in real time against a live Wazuh manager, either as an integration that writes verdicts back as Wazuh alerts or as a watcher on `alerts.json`. One command (`make lab`) starts a complete lab where real log events become real Wazuh alerts that are triaged as they fire. An evaluation harness scores every classifier on a labelled set and fails CI if quality drops.
 
 All data in this repo is synthetic: documentation IP ranges (RFC 5737), made-up users and `lab-*` hosts.
 
@@ -36,61 +36,63 @@ The estate (trusted networks, service and admin accounts) lives in [`config/tria
 
 ## Run it
 
-You need Python 3.11+ (and `make`). Everything below runs offline; no API key is needed unless you choose the LLM classifier. On a host with an older Python (Ubuntu 22.04 ships 3.10), use the Docker route.
+Everything runs offline. No API key is needed unless you pick the LLM classifier.
 
-### 1. On your laptop, in two minutes
+### 1. Live lab: real Wazuh, real alerts, triaged as they fire
+
+Needs Docker (Docker Desktop, or `brew install colima docker docker-compose && colima start --cpu 4 --memory 4`).
 
 ```bash
 git clone https://github.com/Sindhura18/llm-alert-triage.git && cd llm-alert-triage
-make setup      # .venv with the ML extras
-make train      # trains models/ml.joblib from generated alerts (seconds)
-make demo       # triages the 30 sample alerts in examples/alerts.json
-make compare    # baseline vs ML on the labelled set
+make lab        # builds and starts the lab, then follows verdicts live (Ctrl-C to stop following)
 ```
 
-Each output line is one verdict:
+`make lab` starts four containers:
 
-```json
-{"triaged_at": "2026-12-08T10:00:00+00:00",
- "alert": {"id": "20261202.0001", "rule_id": "110101", "level": 12, "description": "sshd: successful login after brute force from the same source", "agent": "lab-01"},
- "triage": {"label": "actionable", "reason": "top signals: ...", "confidence": 0.97, "classifier": "ml"}}
-```
-
-Try the live mode too: `make watch-demo` follows `reports/demo-alerts.json`, and `cat examples/alerts.json >> reports/demo-alerts.json` in a second terminal makes verdicts appear as alerts arrive.
-
-For the neural model: `make train-dl` (installs CPU-only PyTorch), then use `-c dl` with any command.
-
-### 2. As an API
-
-```bash
-make serve                          # http://127.0.0.1:8080, ML classifier
-curl -s -X POST http://127.0.0.1:8080/v1/classify \
-     -H 'Content-Type: application/json' --data "$(head -1 examples/alerts.json)"
-```
-
-| Endpoint | |
+| Container | What it does |
 |---|---|
-| `POST /v1/classify` | one alert object, or `{"alerts": [...]}` (up to 500) |
-| `GET /healthz` | status, classifier, uptime |
-| `GET /metrics` | Prometheus counters per label |
+| `wazuh` | A stock Wazuh 4.14.5 manager with the [lab rules](lab/lab_rules.xml), the triage [integration](wazuh/integrations/custom-alert-triage.py) and two monitored log files |
+| `traffic` | Writes log lines into those files: SSH logins and brute forces, sudo, account changes, web scans, SQL injection, a web shell. These are log lines, not alerts; Wazuh decodes them and decides what to alert on, as it would for a real server |
+| `api` | The triage API with the ML model built in |
+| `feed` | Follows Wazuh's `alerts.json` and prints each alert and its verdict as they happen |
 
-Set `TRIAGE_API_TOKEN` to require `Authorization: Bearer <token>`. The API binds to `127.0.0.1` by default; put it behind a reverse proxy with TLS if anything else needs to reach it.
+For every alert of level 3 or above, Wazuh calls the API, and the verdict comes back into Wazuh as a new alert (rules 111001/111002/111003). Example output, times in your local zone:
 
-Docker does the same with the model already trained inside the image:
-
-```bash
-cp .env.example .env               # optional: classifier, token, LLM endpoint
-docker compose up -d               # API on 127.0.0.1:8080
+```
+11:48:02  alert              lab-db-01   rule 5763 (level 10)  sshd: brute force trying to get access to the system. Authentication failed.
+11:48:03  NEEDS-CONTEXT 0.84  lab-db-01   rule 5763 (level 10)  sshd: brute force trying to get access to the system. Authentication failed.
+          top signals: failed, password for, password  [ml]
+11:48:04  alert              lab-db-01   rule 110101 (level 12)  sshd: successful login after brute force from the same source
+11:48:05  ACTIONABLE    0.94  lab-db-01   rule 110101 (level 12)  sshd: successful login after brute force from the same source
+          top signals: level_critical, level_critical src_external, successful login  [ml]
+11:48:46  BENIGN        0.98  lab-db-01   rule 5715 (level 3)  sshd: authentication success.
+          top signals: level_low src_trusted, src_trusted, src_trusted user_admin  [ml]
+11:49:47  ACTIONABLE    0.84  lab-01      rule 5715 (level 3)  sshd: authentication success.
+          top signals: src_external user_service, user_service, level_low src_external  [ml]
 ```
 
-### 3. On a Wazuh manager
-
-Two ways to plug it in. Pick one.
-
-**A. Wazuh integration (verdicts become Wazuh alerts).** Wazuh calls the API for each alert that matches, and the verdict comes back into Wazuh as a new alert you can search, dashboard and alert on: rule 111001 (actionable, level 12), 111002 (needs context, level 7), 111003 (benign, level 3).
+Other lab commands:
 
 ```bash
-# on the manager, as root
+make lab-attack S=web_shell     # fire one scenario now (see: docker compose -f lab/compose.yml run --rm traffic python3 /lab/traffic.py list)
+make lab-feed                   # follow the feed again
+make lab-test                   # end-to-end check: fire six scenarios, expect the right verdicts
+make lab-down                   # stop and delete the lab
+open http://127.0.0.1:8080/metrics   # verdict counters from the API
+```
+
+`make lab` takes your Mac's time zone for "night" and "maintenance window" features. Override it with `TRIAGE_TIMEZONE=Europe/Berlin make lab`. To run the lab with an LLM instead, set `TRIAGE_CLASSIFIER=llm` (or `cascade`) and the `TRIAGE_LLM_*` variables before `make lab`.
+
+**Something the lab found.** Stock rule 5763 (SSH brute force) suppresses itself for 60 seconds after firing, for *every* source address. A second brute force from another address within that minute raises nothing, so a "success after brute force" correlation misses it too. The lab rules override 5763 to suppress per source address instead. One gap remains, and the same thing happens with the stock rule 40112: after one success-after-brute-force correlation fires, Wazuh doesn't correlate a second one from a different address within the same window.
+
+### 2. On your own Wazuh manager
+
+The same pieces, installed on a manager you run. Pick one of the two ways in.
+
+**A. Integration: verdicts become Wazuh alerts** (what the lab does).
+
+```bash
+# on the manager, as root (needs Python 3.11+; on older hosts run the API in Docker: docker compose up -d)
 git clone https://github.com/Sindhura18/llm-alert-triage.git /opt/llm-alert-triage
 cd /opt/llm-alert-triage && make setup train
 useradd --system alert-triage && chown -R alert-triage /opt/llm-alert-triage
@@ -100,28 +102,41 @@ install -o root -g wazuh -m 750 wazuh/integrations/custom-alert-triage* /var/oss
 install -o wazuh -g wazuh -m 660 wazuh/alert_triage_rules.xml /var/ossec/etc/rules/
 # add wazuh/ossec.conf.snippet.xml inside <ossec_config> in /var/ossec/etc/ossec.conf
 /var/ossec/bin/wazuh-analysisd -t && systemctl restart wazuh-manager
+alert-triage feed            # optional: watch verdicts live on the manager
 ```
 
-The snippet triages alerts of level 7 and above; change `<level>`, or use `<group>` / `<rule_id>`, to choose what gets triaged. The integration skips its own verdicts, so nothing loops. Failures are logged to `/var/ossec/logs/integrations.log` and never block Wazuh.
+The snippet triages alerts of level 7 and above. Change `<level>`, or use `<group>` / `<rule_id>`, to choose what gets triaged. The integration skips its own verdicts, so nothing loops. Failures are logged to `/var/ossec/logs/integrations.log` and never block Wazuh.
 
-**B. Watcher (verdicts go to a file).** Follows `/var/ossec/logs/alerts/alerts.json`, survives the daily rotation, and appends verdicts to `/var/log/alert-triage/triage.json` for Filebeat, a SIEM or a script to pick up.
+**B. Watcher: verdicts go to a file.** Follows `/var/ossec/logs/alerts/alerts.json`, survives the daily rotation, and appends one JSON verdict per alert to `/var/log/alert-triage/triage.json` for Filebeat, a SIEM or a script.
 
 ```bash
 cp deploy/alert-triage-watch.service /etc/systemd/system/ && systemctl enable --now alert-triage-watch
-# or in Docker: set WAZUH_GID in .env, then
+# or in Docker: cp .env.example .env, set WAZUH_GID, then
 docker compose --profile watch up -d
 ```
 
-### 4. Your own environment
+Before either, edit [`config/triage.toml`](config/triage.toml) with your trusted networks, service accounts, admins and time zone, then retrain (`make clean train`). The models judge "external" and "service account" from that file.
 
-Edit [`config/triage.toml`](config/triage.toml) with your trusted networks, service accounts and admins; the baseline, the learned models and the LLM hints all read it. Retrain after changing it (`make clean train`). To use an LLM instead, set `TRIAGE_CLASSIFIER=llm` (or `cascade`) and the `TRIAGE_LLM_*` variables described [below](#llm-classifier).
+### 3. The API on its own
+
+```bash
+make setup train serve      # http://127.0.0.1:8080
+```
+
+| Endpoint | |
+|---|---|
+| `POST /v1/classify` | one Wazuh alert object, or `{"alerts": [...]}` (up to 500) |
+| `GET /healthz` | status, classifier, uptime |
+| `GET /metrics` | Prometheus counters per label |
+
+Set `TRIAGE_API_TOKEN` to require `Authorization: Bearer <token>`. The API binds to `127.0.0.1` by default; put it behind a TLS reverse proxy if anything else needs to reach it.
 
 ### Development
 
 ```bash
-make test       # pytest
-make lint       # ruff + mypy --strict
-make help       # everything else
+make setup test     # pytest
+make lint           # ruff + mypy --strict
+make help           # everything else
 ```
 
 ## Evaluation
@@ -251,9 +266,9 @@ src/alert_triage/
   redaction.py       pseudonymisation before anything leaves the network
   evaluation.py      metrics, confusion matrix, report
   service.py         alerts.json follower and HTTP API
-  cli.py             alert-triage classify | watch | serve | eval | compare | generate | train
+  cli.py             alert-triage classify | watch | feed | serve | eval | compare | generate | train
 config/triage.toml   example estate for the synthetic lab
-examples/alerts.json 30 sample alerts in raw Wazuh format
+lab/                 live lab: Wazuh image, lab rules, traffic generator, compose, smoke test
 wazuh/               integration script, verdict rules, ossec.conf snippet
 deploy/              systemd units for a native install
 data/eval/           labelled evaluation set (JSON Lines)
@@ -270,6 +285,7 @@ Every push and pull request runs:
 - the PyTorch tests on CPU-only PyTorch
 - the evaluation: score the baseline, train the ML and DL models from scratch, score them, and compare all three. Each has a quality gate: baseline macro-F1 ≥ 0.70 with at most 1 dangerous miss; ML macro-F1 ≥ 0.85 with none; DL macro-F1 ≥ 0.70 with none. The reports are attached as build artifacts and shown in the job summary.
 - a Docker build, the offline eval inside the image, and an API smoke test against the running container
+- the live lab: real Wazuh manager, scenarios fired as log lines, and a check that each produces the expected verdict alert through the integration
 - the verdict rules loaded into a real Wazuh manager (4.14.5): syntax check, then `wazuh-logtest` confirms each label fires its rule; the integration script is run with Wazuh's bundled Python
 - gitleaks over the full history Locally, `pre-commit install` runs gitleaks and ruff before each commit.
 
@@ -280,7 +296,7 @@ Every push and pull request runs:
 - [ ] Seed ensemble for the neural classifier to cut variance
 - [x] Side-by-side comparison report across classifiers
 - [ ] Cascade `baseline -> ml -> llm` with tuned thresholds
-- [x] Run against a live Wazuh manager: integration, watcher, API
+- [x] Run against a live Wazuh manager: integration, watcher, API, live lab
 - [ ] Grow the golden set and add a second labeller to measure agreement
 
 ## Limitations

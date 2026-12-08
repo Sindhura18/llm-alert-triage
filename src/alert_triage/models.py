@@ -54,6 +54,11 @@ class Alert:
         data = doc.get("data") or {}
         agent = doc.get("agent") or {}
         user = data.get("dstuser") or data.get("srcuser") or data.get("user")
+        # Logs read by the manager itself (agent 000) name the real host in the
+        # syslog header, which Wazuh puts in predecoder.hostname.
+        host = str(agent.get("name", ""))
+        if str(agent.get("id", "")) in ("", "000"):
+            host = str((doc.get("predecoder") or {}).get("hostname") or host)
         return cls(
             id=str(doc.get("id", "")),
             rule_id=str(rule.get("id", "")),
@@ -62,7 +67,7 @@ class Alert:
             groups=tuple(rule.get("groups") or ()),
             mitre_ids=tuple(mitre.get("id") or ()),
             mitre_tactics=tuple(mitre.get("tactic") or ()),
-            agent_name=str(agent.get("name", "")),
+            agent_name=host,
             srcip=data.get("srcip"),
             user=user,
             full_log=str(doc.get("full_log", "")),

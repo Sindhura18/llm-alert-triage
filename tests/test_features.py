@@ -37,3 +37,15 @@ def test_level_buckets():
 def test_hour_kind_handles_missing_timestamp(context):
     alert = Alert(id="1", rule_id="1", level=1, description="x")
     assert "hour_unknown" in structured_tokens(alert, context)
+
+
+def test_hour_is_judged_in_the_estate_time_zone():
+    from alert_triage.config import TriageContext
+    from alert_triage.features import hour_kind
+
+    alert = Alert.from_wazuh({"timestamp": "2026-12-08T06:18:31.123+0000", "rule": {}})
+    assert hour_kind(alert, TriageContext()) == "hour_night"  # 06:18 UTC
+    assert hour_kind(alert, TriageContext(timezone="Asia/Kolkata")) == "hour_day"  # 11:48 IST
+    assert (
+        hour_kind(alert, TriageContext(timezone="Not/AZone")) == "hour_night"
+    )  # falls back to UTC

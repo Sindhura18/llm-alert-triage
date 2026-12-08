@@ -1,0 +1,76 @@
+<!--
+  Detection rules for the lab, on top of the stock Wazuh ruleset. They cover
+  activity the stock rules don't alert on (or alert on too quietly).
+-->
+<group name="lab,">
+
+  <!--
+    Stock 5763 suppresses itself for 60 s after firing, for *every* source:
+    a second brute force from another address inside that minute raises
+    nothing, and the success-after-brute-force correlation below misses it.
+    Same rule, but suppressed per source address only.
+  -->
+  <rule id="5763" level="10" frequency="8" timeframe="120" ignore="60" overwrite="yes">
+    <if_matched_sid>5760</if_matched_sid>
+    <same_source_ip />
+    <ignore>srcip</ignore>
+    <description>sshd: brute force trying to get access to the system. Authentication failed.</description>
+    <mitre>
+      <id>T1110</id>
+    </mitre>
+    <group>authentication_failures,gdpr_IV_35.7.d,gdpr_IV_32.2,hipaa_164.312.b,nist_800_53_SI.4,nist_800_53_AU.14,nist_800_53_AC.7,pci_dss_11.4,pci_dss_10.2.4,pci_dss_10.2.5,tsc_CC6.1,tsc_CC6.8,tsc_CC7.2,tsc_CC7.3,</group>
+  </rule>
+
+  <!-- Correlation: a login succeeds from an address that just brute-forced the host. -->
+  <rule id="110101" level="12" timeframe="600">
+    <if_sid>5715</if_sid>
+    <if_matched_sid>5763</if_matched_sid>
+    <same_srcip />
+    <description>sshd: successful login after brute force from the same source</description>
+    <mitre>
+      <id>T1110</id>
+    </mitre>
+    <group>authentication_success,bruteforce,</group>
+  </rule>
+
+  <rule id="110301" level="10">
+    <program_name>^usermod$</program_name>
+    <regex type="pcre2">add '\S+' to group '(sudo|wheel|admin)'</regex>
+    <description>User added to a privileged group (sudo/wheel)</description>
+    <mitre>
+      <id>T1098</id>
+    </mitre>
+    <group>adduser,account_changed,</group>
+  </rule>
+
+  <rule id="110310" level="12">
+    <if_sid>5402,5403</if_sid>
+    <regex type="pcre2">COMMAND=\S*systemctl (stop|disable|mask) (auditd|rsyslog|wazuh-agent)</regex>
+    <description>sudo: audit or logging service stopped or disabled</description>
+    <mitre>
+      <id>T1562.001</id>
+    </mitre>
+    <group>defense_evasion,</group>
+  </rule>
+
+  <rule id="110320" level="12">
+    <if_sid>5402,5403</if_sid>
+    <regex type="pcre2">COMMAND=\S*(tee|cp|mv|sed)\s.*authorized_keys</regex>
+    <description>sudo: authorized_keys modified</description>
+    <mitre>
+      <id>T1098.004</id>
+    </mitre>
+    <group>persistence,</group>
+  </rule>
+
+  <rule id="110500" level="12">
+    <if_sid>31100</if_sid>
+    <regex type="pcre2">"GET /uploads/\S+\.php\?(cmd|exec|c)=\S* HTTP/1\.\d" 200 </regex>
+    <description>Web shell: script in upload directory called with a command parameter</description>
+    <mitre>
+      <id>T1505.003</id>
+    </mitre>
+    <group>attack,web_shell,</group>
+  </rule>
+
+</group>

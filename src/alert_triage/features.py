@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
+from functools import lru_cache
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from alert_triage.config import TriageContext
 from alert_triage.models import Alert
@@ -56,14 +58,25 @@ def src_kind(ip: str | None, ctx: TriageContext) -> str:
     return "src_none"
 
 
-def hour_kind(alert: Alert) -> str:
+@lru_cache(maxsize=8)
+def _zone(name: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return ZoneInfo("UTC")
+
+
+def hour_kind(alert: Alert, ctx: TriageContext | None = None) -> str:
+    """Bucket the alert's local hour (in the estate's time zone)."""
     ts = alert.raw.get("timestamp") if alert.raw else None
     if not ts:
         return "hour_unknown"
     try:
-        hour = datetime.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S").hour
+        # Wazuh writes e.g. 2026-12-08T06:18:31.123+0000
+        when = datetime.strptime(ts[:19] + ts[23:28], "%Y-%m-%dT%H:%M:%S%z")
     except ValueError:
         return "hour_unknown"
+    hour = when.astimezone(_zone(ctx.timezone if ctx else "UTC")).hour
     if 1 <= hour <= 3:
         return "hour_maintenance"
     if hour >= 22 or hour < 7:
@@ -78,7 +91,7 @@ def structured_tokens(alert: Alert, ctx: TriageContext) -> list[str]:
         level_bucket(alert.level),
         src_kind(alert.srcip, ctx),
         user_kind(alert.user, ctx),
-        hour_kind(alert),
+        hour_kind(alert, ctx),
     ]
     tokens += [f"group_{g}" for g in alert.groups]
     tokens += [f"tactic_{t.lower().replace(' ', '_')}" for t in alert.mitre_tactics]

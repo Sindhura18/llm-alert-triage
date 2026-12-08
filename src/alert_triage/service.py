@@ -247,3 +247,78 @@ def make_server(
     triage: Triage, host: str, port: int, token: str | None = None
 ) -> ThreadingHTTPServer:
     return ThreadingHTTPServer((host, port), make_handler(triage, token))
+
+
+# --- live feed of verdicts ---------------------------------------------------------
+
+
+def local_clock(timestamp: Any) -> str:
+    """HH:MM:SS of a Wazuh timestamp in $TRIAGE_TIMEZONE (default UTC)."""
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    ts = str(timestamp or "")
+    try:
+        when = datetime.strptime(ts[:19] + ts[23:28], "%Y-%m-%dT%H:%M:%S%z")
+        zone = ZoneInfo(os.environ.get("TRIAGE_TIMEZONE") or "UTC")
+    except (ValueError, ZoneInfoNotFoundError):
+        return ts[11:19]
+    return when.astimezone(zone).strftime("%H:%M:%S")
+
+
+COLOURS = {"actionable": "\033[1;31m", "needs-context": "\033[1;33m", "benign": "\033[32m"}
+DIM, RESET = "\033[2m", "\033[0m"
+
+
+def format_verdict(doc: dict[str, Any], colour: bool = False) -> str | None:
+    """One human-readable line for a verdict alert raised by the integration."""
+    data = doc.get("data") or {}
+    verdict = data.get("alert_triage")
+    if data.get("integration") != "alert-triage" or not isinstance(verdict, dict):
+        return None
+    source = verdict.get("source") or {}
+    label = str(verdict.get("label", "?"))
+    try:
+        confidence = f"{float(verdict.get('confidence', 0)):.2f}"
+    except (TypeError, ValueError):
+        confidence = "?"
+    clock = local_clock(doc.get("timestamp"))
+    tag = f"{label.upper():<13}"
+    if colour:
+        tag = f"{COLOURS.get(label, '')}{tag}{RESET}"
+    head = (
+        f"{clock}  {tag} {confidence}  {source.get('host') or source.get('agent', '?'):<11}"
+        f" rule {source.get('rule_id', '?')} (level {source.get('rule_level', '?')})"
+        f"  {source.get('description', '')}"
+    )
+    reason = f"{'':<10}{verdict.get('reason', '')}  [{verdict.get('classifier', '')}]"
+    return f"{head}\n{DIM}{reason}{RESET}" if colour else f"{head}\n{reason}"
+
+
+def format_alert(doc: dict[str, Any], colour: bool = False) -> str:
+    rule = doc.get("rule") or {}
+    alert = Alert.from_wazuh(doc)
+    line = (
+        f"{local_clock(doc.get('timestamp'))}  {'alert':<13}      {alert.agent_name:<11}"
+        f" rule {alert.rule_id} (level {alert.level})  {rule.get('description', '')}"
+    )
+    return f"{DIM}{line}{RESET}" if colour else line
+
+
+def feed(
+    lines: Iterator[str], out: IO[str], show_alerts: bool = False, colour: bool = False
+) -> None:
+    """Print verdicts (and optionally the alerts they are about) as they arrive."""
+    for line in lines:
+        try:
+            doc = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(doc, dict):
+            continue
+        text = format_verdict(doc, colour)
+        if text is None:
+            if not show_alerts or "alert_triage" in ((doc.get("rule") or {}).get("groups") or []):
+                continue
+            text = format_alert(doc, colour)
+        out.write(text + "\n")
+        out.flush()

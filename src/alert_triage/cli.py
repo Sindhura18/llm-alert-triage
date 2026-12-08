@@ -17,7 +17,7 @@ from alert_triage import classifiers, dataset, synth
 from alert_triage.config import DEFAULT_CONFIG, TriageContext
 from alert_triage.evaluation import evaluate, format_comparison, format_report
 from alert_triage.models import Alert, Label
-from alert_triage.service import Triage, follow, make_server, watch
+from alert_triage.service import Triage, feed, follow, make_server, watch
 
 DEFAULT_DATASET = Path("data/eval/golden.jsonl")
 
@@ -79,6 +79,22 @@ def cmd_watch(args: argparse.Namespace) -> int:
         )
         stats = watch(triage, lines, out, min_level=args.min_level)
     print(f"stopped: {dict(stats)}", file=sys.stderr)
+    return 0
+
+
+def cmd_feed(args: argparse.Namespace) -> int:
+    stopping = False
+
+    def stop(*_: Any) -> None:
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    colour = sys.stdout.isatty() or bool(os.environ.get("FORCE_COLOR"))
+    print(f"live verdicts from {args.alerts} (Ctrl-C to stop)", file=sys.stderr, flush=True)
+    lines = follow(args.alerts, from_start=args.from_start, stop=lambda: stopping)
+    feed(lines, sys.stdout, show_alerts=args.all, colour=colour)
     return 0
 
 
@@ -206,6 +222,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--min-level", type=int, default=0, help="ignore alerts below this level")
     p.add_argument("--include-alert", action="store_true", help="copy the full alert into output")
     p.set_defaults(func=cmd_watch)
+
+    p = sub.add_parser("feed", help="print triage verdicts from alerts.json as they happen")
+    p.add_argument(
+        "alerts",
+        nargs="?",
+        type=Path,
+        default=Path("/var/ossec/logs/alerts/alerts.json"),
+        help="alerts file (default: /var/ossec/logs/alerts/alerts.json)",
+    )
+    p.add_argument("--all", action="store_true", help="also show the alerts being triaged")
+    p.add_argument("--from-start", action="store_true", help="replay what is already in the file")
+    p.set_defaults(func=cmd_feed)
 
     p = sub.add_parser("serve", help="HTTP API: POST /v1/classify, GET /healthz, /metrics")
     _add_common(p)

@@ -3,7 +3,7 @@ PYTHON ?= python3
 VENV   := .venv
 BIN    := $(VENV)/bin
 
-.PHONY: help setup setup-dl train train-dl eval compare demo serve watch-demo test lint docker clean
+.PHONY: help setup setup-dl train train-dl eval compare serve test lint docker lab lab-up lab-feed lab-attack lab-test lab-down clean
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -34,16 +34,8 @@ eval: train ## score baseline and ML on the golden set
 compare: train ## side-by-side table
 	$(BIN)/alert-triage compare baseline ml
 
-demo: train ## triage the sample alerts in examples/alerts.json
-	$(BIN)/alert-triage classify -c ml examples/alerts.json
-
 serve: train ## run the HTTP API on 127.0.0.1:8080 with the ML model
 	$(BIN)/alert-triage serve -c ml
-
-watch-demo: train ## follow a demo alerts file; append to it from another terminal
-	@mkdir -p reports && touch reports/demo-alerts.json
-	@echo "In another terminal: cat examples/alerts.json >> reports/demo-alerts.json"
-	$(BIN)/alert-triage watch -c ml reports/demo-alerts.json
 
 test: setup ## run the tests
 	$(BIN)/pytest
@@ -55,6 +47,30 @@ lint: setup ## ruff + mypy
 
 docker: ## build the image (ML model trained inside)
 	docker build -t llm-alert-triage:local .
+
+# The lab judges "night" in your local zone, taken from the host.
+TRIAGE_TIMEZONE ?= $(shell readlink /etc/localtime 2>/dev/null | sed 's\#.*/zoneinfo/\#\#')
+export TRIAGE_TIMEZONE
+LAB := docker compose -f lab/compose.yml
+
+lab: lab-up lab-feed ## start the live Wazuh lab and follow verdicts as they happen
+
+lab-up: ## start the live lab in the background
+	$(LAB) up -d --build --wait api wazuh
+	$(LAB) up -d traffic feed
+
+lab-feed: ## follow live verdicts (Ctrl-C stops following, not the lab)
+	$(LAB) logs -f --no-log-prefix feed
+
+lab-attack: ## trigger one scenario now, e.g. make lab-attack S=bruteforce_success
+	$(LAB) exec traffic python3 /lab/traffic.py once $(or $(S),bruteforce_success)
+
+lab-test: ## end-to-end check: fire scenarios, expect the right verdict alerts
+	$(LAB) up -d --build --wait api wazuh
+	$(PYTHON) lab/smoke_test.py
+
+lab-down: ## stop the lab and delete its data
+	$(LAB) down -v
 
 clean: ## remove trained models and reports
 	rm -rf models reports

@@ -158,3 +158,65 @@ def test_health_and_metrics(api, ssh_success_doc):
     with pytest.raises(urllib.error.HTTPError) as exc:
         urllib.request.urlopen(f"{api}/nope", timeout=5)
     assert exc.value.code == 404
+
+
+def _verdict_alert(label="actionable", confidence="0.94"):
+    # Shape of a verdict alert as Wazuh writes it (JSON-decoded numbers arrive as strings).
+    return {
+        "timestamp": "2026-12-08T06:18:05.120+0000",
+        "rule": {"id": "111001", "level": 12, "groups": ["alert_triage"]},
+        "data": {
+            "integration": "alert-triage",
+            "alert_triage": {
+                "label": label,
+                "reason": "top signals: level_critical",
+                "confidence": confidence,
+                "classifier": "ml",
+                "source": {
+                    "rule_id": "110101",
+                    "rule_level": "12",
+                    "description": "sshd: successful login after brute force",
+                    "agent": "lab-manager",
+                    "host": "lab-db-01",
+                },
+            },
+        },
+    }
+
+
+def test_format_verdict(monkeypatch):
+    from alert_triage.service import format_verdict
+
+    monkeypatch.delenv("TRIAGE_TIMEZONE", raising=False)
+    text = format_verdict(_verdict_alert())
+    head, reason = text.splitlines()
+    assert head.startswith("06:18:05  ACTIONABLE")
+    assert "0.94" in head and "lab-db-01" in head and "rule 110101 (level 12)" in head
+    assert "top signals: level_critical" in reason and "[ml]" in reason
+    assert format_verdict({"rule": {"id": "5715"}}) is None
+    assert "?" in format_verdict(_verdict_alert(confidence="n/a"))
+    assert "\033[" in format_verdict(_verdict_alert(), colour=True)
+
+
+def test_feed_shows_verdicts_and_optionally_alerts(ssh_success_doc):
+    from alert_triage.service import feed
+
+    lines = ["junk", "[]", json.dumps(ssh_success_doc), json.dumps(_verdict_alert())]
+    quiet = io.StringIO()
+    feed(iter(lines), quiet)
+    assert "ACTIONABLE" in quiet.getvalue() and "5715" not in quiet.getvalue()
+
+    loud = io.StringIO()
+    feed(iter(lines), loud, show_alerts=True)
+    assert "rule 5715 (level 3)" in loud.getvalue()
+    assert loud.getvalue().count("111001") == 0  # verdict alerts aren't echoed as alerts
+
+
+def test_feed_clock_follows_timezone(monkeypatch):
+    from alert_triage.service import local_clock
+
+    monkeypatch.setenv("TRIAGE_TIMEZONE", "Asia/Kolkata")
+    assert local_clock("2026-12-08T06:18:05.120+0000") == "11:48:05"
+    monkeypatch.setenv("TRIAGE_TIMEZONE", "Bad/Zone")
+    assert local_clock("2026-12-08T06:18:05.120+0000") == "06:18:05"
+    assert local_clock(None) == ""

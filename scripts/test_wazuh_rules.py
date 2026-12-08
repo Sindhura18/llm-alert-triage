@@ -26,7 +26,12 @@ assert spec and spec.loader
 integration = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(integration)
 
-SOURCE = json.loads((ROOT / "examples" / "alerts.json").read_text().splitlines()[0])
+SOURCE = {
+    "id": "1765190000.1",
+    "rule": {"id": "5715", "level": 3, "description": "sshd: authentication success."},
+    "agent": {"id": "000", "name": "lab-manager"},
+    "predecoder": {"hostname": "lab-01"},
+}
 CASES = [("actionable", 111001, 12), ("needs-context", 111002, 7), ("benign", 111003, 3)]
 
 
