@@ -45,3 +45,25 @@ def test_classify_reads_stdin(monkeypatch, capsys, ssh_success_doc):
 def test_unknown_classifier_rejected():
     with pytest.raises(SystemExit):
         main(["eval", "-c", "nope"])
+
+
+def test_generate_writes_jsonl(tmp_path, capsys):
+    out = tmp_path / "gen.jsonl"
+    assert main(["generate", "--samples", "20", "--seed", "1", "--out", str(out)]) == 0
+    assert len(out.read_text().splitlines()) == 20
+
+
+def test_train_then_compare(tmp_path, capsys, monkeypatch):
+    pytest.importorskip("sklearn")
+    model = tmp_path / "ml.joblib"
+    args = ["train", "ml", "--samples", "800", "--config", str(CONFIG), "--out", str(model)]
+    assert main(args) == 0
+    assert model.exists()
+    assert "held-out split" in capsys.readouterr().out
+
+    monkeypatch.setenv("TRIAGE_ML_MODEL", str(model))
+    assert (
+        main(["compare", "baseline", "ml", "--config", str(CONFIG), "--dataset", str(GOLDEN)]) == 0
+    )
+    table = capsys.readouterr().out
+    assert "baseline" in table and "ml" in table and "macro-F1" in table

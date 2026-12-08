@@ -18,6 +18,7 @@ classifiers = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.6", "mypy>=1.10"]
+ml = ["scikit-learn>=1.5", "joblib>=1.4"]
 
 [project.scripts]
 alert-triage = "alert_triage.cli:main"
@@ -46,3 +47,7 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 python_version = "3.11"
 strict = true
 files = ["src"]
+
+[[tool.mypy.overrides]]
+module = ["sklearn.*", "joblib", "torch", "torch.*"]
+ignore_missing_imports = true

@@ -2,7 +2,7 @@
 
 ![ci](https://github.com/Sindhura18/llm-alert-triage/actions/workflows/ci.yml/badge.svg)
 
-Triage for [Wazuh](https://wazuh.com) alerts. Each alert gets one label (`actionable`, `benign` or `needs-context`), a one-line reason and a confidence score. Classifiers are pluggable: an offline rule-based baseline, an LLM adapter for any OpenAI-compatible endpoint, and a cascade that only sends the hard alerts to the model. An evaluation harness scores any of them on a labelled set and fails CI if quality drops.
+Triage for [Wazuh](https://wazuh.com) alerts. Each alert gets one label (`actionable`, `benign` or `needs-context`), a one-line reason and a confidence score. Classifiers are pluggable: an offline rule-based baseline, a machine-learning model trained on generated alerts, an LLM adapter for any OpenAI-compatible endpoint, and a cascade that only sends the hard alerts to the model. An evaluation harness scores any of them on a labelled set and fails CI if quality drops.
 
 All data in this repo is synthetic: documentation IP ranges (RFC 5737), made-up users and `lab-*` hosts.
 
@@ -17,14 +17,16 @@ flowchart LR
     A[Wazuh alert JSON] --> P[Alert.from_wazuh]
     P --> C{Classifier}
     C -->|baseline| R[Rule heuristics<br/>offline, no key]
+    C -->|ml| F[Feature tokens] --> T[TF-IDF +<br/>logistic regression]
     C -->|llm| L[Redact IPs / users / hosts] --> M[OpenAI-compatible<br/>chat endpoint]
     C -->|cascade| R2[Baseline] -->|confidence below threshold<br/>or needs-context| L
-    R & M & R2 --> V[Verdict<br/>label + reason + confidence]
+    R & T & M & R2 --> V[Verdict<br/>label + reason + confidence]
 ```
 
 | Classifier | What it does | Needs |
 |---|---|---|
 | `baseline` | Ordered heuristics: attack rule groups, post-compromise MITRE tactics, high level, routine activity by known accounts, logins from trusted networks. First match wins; nothing matching means `needs-context`. | nothing |
+| `ml` | TF-IDF over feature tokens + logistic regression, trained on generated alerts. The reason lists the tokens that pushed hardest towards the label. | `pip install -e ".[ml]"`, `alert-triage train ml` |
 | `llm` | Sends the alert plus locally computed hints (is the source IP trusted? is the user a service account?) to a chat-completions endpoint and parses a JSON verdict. Retries transient errors; if the model fails, the alert becomes `needs-context` rather than being dropped. | endpoint + model |
 | `cascade` | Baseline first; only alerts it is unsure about (confidence < 0.7 or `needs-context`) go to the LLM. | endpoint + model |
 
@@ -36,6 +38,8 @@ The estate (trusted networks, service and admin accounts) lives in [`config/tria
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 alert-triage eval                       # score the baseline on the labelled set
+pip install -e ".[ml]" && alert-triage train ml   # train the ML model (seconds, CPU)
+alert-triage compare baseline ml        # side-by-side on the labelled set
 alert-triage classify alerts.json       # label alerts, one JSON object per line
 pytest                                  # unit tests
 ```
@@ -89,6 +93,34 @@ The misses are the interesting part:
 
 These are the gaps the LLM and learned classifiers should close. Any new classifier is judged against this floor.
 
+## Machine-learning classifier
+
+The golden set is far too small to train on, so [`synth.py`](src/alert_triage/synth.py) generates labelled alerts from ten scenario families (SSH logins and failures, sudo, packages, file integrity, web, persistence, execution, host events). The label in each scenario follows the [labelling guide](docs/labelling.md) and depends on context: who the user is, where they came from, what the command does. Values are drawn at random from synthetic pools, and 3% of labels are flipped by default to mimic noisy analyst labels.
+
+[`features.py`](src/alert_triage/features.py) turns an alert into tokens that mean the same thing in any estate. `203.0.113.10` becomes `src_external`, `deploy` becomes `user_service`, and the rule level becomes a bucket. Group, MITRE tactic and hour-of-day tokens are added, then the masked words of the description and log line. A model trained on these tokens learns "service account from outside", not "deploy from 198.51.100.77".
+
+```bash
+alert-triage train ml --samples 5000 --seed 42   # trains, scores a 20% held-out split, saves models/ml.joblib
+alert-triage eval -c ml
+```
+
+### Results on the golden set
+
+```
+classifier    accuracy  macro-F1  act. recall  dangerous  ms/alert
+------------------------------------------------------------------
+baseline          0.73      0.73         0.82          1      0.00
+ml                0.93      0.94         1.00          0      0.62
+```
+
+The ML model catches A08 (trojaned binary) and A10 (service account from outside), both of which the baseline missed, and correctly treats N02/N03/N05 as needs-context. It gets two wrong: B07 (the backup account's cron session, a service account at night) comes out actionable, and N09 (repeated `su` failures) also comes out actionable. Both errors are false alarms, not misses.
+
+On its own held-out split of generated alerts it scores about 0.95 macro-F1. Some of the remaining errors there are the deliberately flipped labels.
+
+**Caveat:** the generator and the golden set were written by the same person from the same labelling guide, so the golden-set score is optimistic. What it does show is that context features fix the failure modes a level-based baseline has. The real test is alerts from a different estate.
+
+Model files are joblib pickles and are not committed (`models/` is git-ignored). Only load a model you trained yourself.
+
 ## LLM classifier
 
 Configured entirely by environment variables; no vendor is assumed.
@@ -117,10 +149,12 @@ The adapter's tests run against a local fake server, so CI never needs a key.
 src/alert_triage/
   models.py          Alert, Label, Verdict
   config.py          estate config (trusted networks, accounts)
-  classifiers/       base interface, baseline, llm, cascade, registry
+  classifiers/       base interface, baseline, ml, llm, cascade, registry
+  features.py        alert -> estate-independent tokens for learned models
+  synth.py           seeded generator of labelled training alerts
   redaction.py       pseudonymisation before anything leaves the network
   evaluation.py      metrics, confusion matrix, report
-  cli.py             alert-triage classify | eval
+  cli.py             alert-triage classify | eval | compare | generate | train
 config/triage.toml   example estate for the synthetic lab
 data/eval/           labelled evaluation set (JSON Lines)
 docs/                labelling guide
@@ -129,13 +163,20 @@ tests/               unit tests, including checks that the data stays synthetic
 
 ## CI
 
-Every push and pull request runs ruff and mypy (strict), the tests on Python 3.11–3.13, the baseline evaluation with quality gates (the report is attached as a build artifact and shown in the job summary), a Docker build, and gitleaks over the full history. Locally, `pre-commit install` runs gitleaks and ruff before each commit.
+Every push and pull request runs:
+
+- ruff and mypy (strict)
+- the tests on Python 3.11–3.13, plus once without the ML extra to prove the core still works without it
+- the evaluation: score the baseline, train the ML model from scratch, score it, and compare the two. Each has a quality gate: baseline macro-F1 ≥ 0.70 with at most 1 dangerous miss; ML macro-F1 ≥ 0.85 with none. The reports are attached as build artifacts and shown in the job summary.
+- a Docker build
+- gitleaks over the full history Locally, `pre-commit install` runs gitleaks and ruff before each commit.
 
 ## Roadmap
 
-- [ ] Classical ML classifier (TF-IDF + linear model) trained on a larger generated set, evaluated on the same golden set
+- [x] Classical ML classifier (TF-IDF + linear model) trained on a larger generated set, evaluated on the same golden set
 - [ ] Small neural classifier for comparison
-- [ ] Side-by-side comparison report across classifiers
+- [x] Side-by-side comparison report across classifiers
+- [ ] Cascade `baseline -> ml -> llm` with tuned thresholds
 - [ ] Grow the golden set and add a second labeller to measure agreement
 
 ## Limitations
