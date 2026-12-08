@@ -12,8 +12,17 @@ from alert_triage.config import TriageContext
 
 Factory = Callable[[TriageContext], Classifier]
 
+
+def _ml(ctx: TriageContext) -> Classifier:
+    # Imported lazily so the core package works without scikit-learn.
+    from alert_triage.classifiers.ml import MLClassifier
+
+    return MLClassifier.load(context=ctx)
+
+
 REGISTRY: dict[str, Factory] = {
     "baseline": lambda ctx: RuleBasedClassifier(ctx),
+    "ml": _ml,
     "llm": lambda ctx: LLMClassifier(LLMSettings.from_env(), ctx),
     "cascade": lambda ctx: CascadeClassifier(
         [(RuleBasedClassifier(ctx), 0.7), (LLMClassifier(LLMSettings.from_env(), ctx), 0.0)]

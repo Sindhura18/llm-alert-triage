@@ -1,4 +1,4 @@
-"""Command line: ``alert-triage classify`` and ``alert-triage eval``."""
+"""Command line: ``alert-triage classify | eval | compare | generate | train``."""
 
 from __future__ import annotations
 
@@ -9,10 +9,11 @@ import logging
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
-from alert_triage import classifiers, dataset
+from alert_triage import classifiers, dataset, synth
 from alert_triage.config import DEFAULT_CONFIG, TriageContext
-from alert_triage.evaluation import evaluate, format_report
+from alert_triage.evaluation import evaluate, format_comparison, format_report
 from alert_triage.models import Alert, Label
 
 DEFAULT_DATASET = Path("data/eval/golden.jsonl")
@@ -71,6 +72,55 @@ def cmd_eval(args: argparse.Namespace) -> int:
     return 1 if failures else 0
 
 
+def cmd_compare(args: argparse.Namespace) -> int:
+    ctx = TriageContext.load(args.config)
+    examples = dataset.load(args.dataset)
+    reports = [evaluate(classifiers.build(name, ctx), examples) for name in args.classifiers]
+    print(format_comparison(reports))
+    return 0
+
+
+def cmd_generate(args: argparse.Namespace) -> int:
+    records = synth.generate(args.samples, seed=args.seed, label_noise=args.noise)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with args.out.open("w", encoding="utf-8") as fh:
+        for r in records:
+            fh.write(json.dumps(r) + "\n")
+    print(f"wrote {len(records)} alerts to {args.out}")
+    return 0
+
+
+def _trainers() -> dict[str, Any]:
+    def ml(alerts: list[Alert], labels: list[Label], ctx: TriageContext, seed: int) -> Any:
+        from alert_triage.classifiers.ml import MLClassifier
+
+        return MLClassifier.train(alerts, labels, ctx, seed=seed)
+
+    return {"ml": ml}
+
+
+def cmd_train(args: argparse.Namespace) -> int:
+    ctx = TriageContext.load(args.config)
+    if args.train_data:
+        examples = dataset.load(args.train_data)
+    else:
+        records = synth.generate(args.samples, seed=args.seed, label_noise=args.noise)
+        examples = [dataset.LabelledAlert.from_record(r) for r in records]
+    split = int(len(examples) * (1 - args.holdout))
+    train, holdout = examples[:split], examples[split:]
+
+    clf = _trainers()[args.model](
+        [ex.alert for ex in train], [ex.label for ex in train], ctx, args.seed
+    )
+    print(f"trained {args.model} on {len(train)} alerts")
+    if holdout:
+        print(f"\nheld-out split ({len(holdout)} generated alerts):")
+        print(format_report(evaluate(clf, holdout), show_errors=False))
+    clf.save(args.out)
+    print(f"\nsaved model to {args.out}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="alert-triage", description=__doc__)
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -94,11 +144,39 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-dangerous-misses", type=int, help="fail if more actionable alerts become benign"
     )
     p.set_defaults(func=cmd_eval)
+
+    p = sub.add_parser("compare", help="score several classifiers side by side")
+    p.add_argument(
+        "classifiers", nargs="+", choices=sorted(classifiers.REGISTRY), metavar="CLASSIFIER"
+    )
+    p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    p.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
+    p.set_defaults(func=cmd_compare)
+
+    p = sub.add_parser("generate", help="write labelled synthetic alerts for training")
+    p.add_argument("--samples", type=int, default=5000)
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--noise", type=float, default=0.0, help="fraction of labels to flip")
+    p.add_argument("--out", type=Path, default=Path("data/train/generated.jsonl"))
+    p.set_defaults(func=cmd_generate)
+
+    p = sub.add_parser("train", help="train a learned classifier and save it")
+    p.add_argument("model", choices=["ml"])
+    p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    p.add_argument("--train-data", type=Path, help="labelled JSON Lines (default: generate)")
+    p.add_argument("--samples", type=int, default=5000, help="alerts to generate")
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--noise", type=float, default=0.03, help="fraction of labels to flip")
+    p.add_argument("--holdout", type=float, default=0.2, help="fraction held out for scoring")
+    p.add_argument("--out", type=Path, help="where to save (default: models/<model>.joblib)")
+    p.set_defaults(func=cmd_train)
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "train" and args.out is None:
+        args.out = Path(f"models/{args.model}.joblib")
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.WARNING,
         format="%(levelname)s %(name)s: %(message)s",

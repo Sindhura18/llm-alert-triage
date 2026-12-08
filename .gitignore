@@ -12,3 +12,5 @@ dist/
 .coverage
 coverage.xml
 reports/
+models/
+data/train/

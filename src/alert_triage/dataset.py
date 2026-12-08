@@ -11,6 +11,7 @@ import json
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from alert_triage.models import Alert, Label
 
@@ -22,6 +23,15 @@ class LabelledAlert:
     rationale: str
     alert: Alert
 
+    @classmethod
+    def from_record(cls, record: dict[str, Any]) -> LabelledAlert:
+        return cls(
+            id=str(record["id"]),
+            label=Label.parse(record["label"]),
+            rationale=str(record.get("rationale", "")),
+            alert=Alert.from_wazuh(record["alert"]),
+        )
+
 
 def iter_jsonl(path: Path | str) -> Iterator[LabelledAlert]:
     with Path(path).open(encoding="utf-8") as fh:
@@ -30,13 +40,7 @@ def iter_jsonl(path: Path | str) -> Iterator[LabelledAlert]:
             if not line:
                 continue
             try:
-                record = json.loads(line)
-                yield LabelledAlert(
-                    id=str(record["id"]),
-                    label=Label.parse(record["label"]),
-                    rationale=str(record.get("rationale", "")),
-                    alert=Alert.from_wazuh(record["alert"]),
-                )
+                yield LabelledAlert.from_record(json.loads(line))
             except (json.JSONDecodeError, KeyError, ValueError) as exc:
                 raise ValueError(f"{path}:{lineno}: {exc}") from exc
 

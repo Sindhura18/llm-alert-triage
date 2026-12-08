@@ -96,10 +96,8 @@ def score(
 
 
 def evaluate(classifier: Classifier, examples: Sequence[LabelledAlert]) -> EvalReport:
-    predictions: list[Verdict] = []
     started = time.perf_counter()
-    for ex in examples:
-        predictions.append(classifier.classify(ex.alert))
+    predictions: list[Verdict] = classifier.classify_batch([ex.alert for ex in examples])
     elapsed = time.perf_counter() - started
 
     y_true = [ex.label for ex in examples]
@@ -166,4 +164,20 @@ def format_report(report: EvalReport, show_errors: bool = True) -> str:
             lines.append(
                 f"  {e['id']}: expected {e['expected']}, got {e['predicted']} ({e['reason']})"
             )
+    return "\n".join(lines)
+
+
+def format_comparison(reports: Sequence[EvalReport]) -> str:
+    """One row per classifier, for choosing between them."""
+    header = (
+        f"{'classifier':<12}{'accuracy':>10}{'macro-F1':>10}{'act. recall':>13}"
+        f"{'dangerous':>11}{'ms/alert':>10}"
+    )
+    lines = [header, "-" * len(header)]
+    for r in reports:
+        lines.append(
+            f"{r.classifier:<12}{r.accuracy:>10.2f}{r.macro_f1:>10.2f}"
+            f"{r.per_label[Label.ACTIONABLE].recall:>13.2f}{len(r.dangerous_misses):>11}"
+            f"{r.mean_latency_ms:>10.2f}"
+        )
     return "\n".join(lines)

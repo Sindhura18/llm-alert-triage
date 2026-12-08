@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterable
+from collections.abc import Sequence
 
 from alert_triage.models import Alert, Verdict
 
@@ -18,6 +18,6 @@ class Classifier(ABC):
     def classify(self, alert: Alert) -> Verdict:
         """Return a verdict for one alert."""
 
-    def classify_batch(self, alerts: Iterable[Alert]) -> list[Verdict]:
+    def classify_batch(self, alerts: Sequence[Alert]) -> list[Verdict]:
         """Classify many alerts. Override when a backend supports batching."""
         return [self.classify(alert) for alert in alerts]
