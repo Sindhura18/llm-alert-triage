@@ -1,0 +1,12 @@
+# Example estate for the synthetic lab used by the evaluation set.
+# Replace these with your own networks and accounts.
+
+[estate]
+# Internal lab network. Addresses outside these ranges are treated as external.
+trusted_networks = ["192.0.2.0/24"]
+
+# Non-human accounts used by automation (config management, backups, deploys).
+service_accounts = ["deploy", "ansible", "backup"]
+
+# People expected to log in and run privileged commands.
+admin_accounts = ["alice"]
