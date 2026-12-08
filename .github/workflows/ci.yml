@@ -46,6 +46,20 @@ jobs:
       - run: pip install -e ".[${{ matrix.extras }}]"
       - run: pytest --cov=alert_triage --cov-report=term-missing
 
+  test-dl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install (CPU-only PyTorch)
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[dev,ml,dl]"
+      - run: pytest tests/test_dl.py tests/test_cli.py -v
+
   eval:
     # Scores every offline classifier on the labelled set and fails the build
     # if quality drops below its gate.
@@ -56,7 +70,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -e ".[ml]"
+      - name: Install (CPU-only PyTorch)
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[ml,dl]"
       - name: Evaluate baseline
         run: |
           mkdir -p reports
@@ -68,9 +85,16 @@ jobs:
         run: |
           alert-triage eval -c ml --json reports/ml.json \
             --min-macro-f1 0.85 --max-dangerous-misses 0 | tee reports/ml.txt
+      - name: Train DL classifier
+        run: alert-triage train dl --samples 5000 --seed 42 | tee reports/dl-train.txt
+      - name: Evaluate DL classifier
+        # Looser F1 gate: on 30 alerts the network's score moves with the seed.
+        run: |
+          alert-triage eval -c dl --json reports/dl.json \
+            --min-macro-f1 0.70 --max-dangerous-misses 0 | tee reports/dl.txt
       - name: Compare
         if: always()
-        run: alert-triage compare baseline ml | tee reports/compare.txt
+        run: alert-triage compare baseline ml dl | tee reports/compare.txt
       - name: Job summary
         if: always()
         run: |
@@ -78,6 +102,7 @@ jobs:
             echo '## Classifier comparison (golden set)'; echo '```'; cat reports/compare.txt; echo '```'
             echo '## Baseline'; echo '```'; cat reports/baseline.txt; echo '```'
             echo '## ML'; echo '```'; cat reports/ml.txt; echo '```'
+            echo '## DL'; echo '```'; cat reports/dl.txt; echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()
