@@ -1,0 +1,22 @@
+# Follows alerts.json and writes verdicts to /var/log/alert-triage/triage.json.
+# Alternative to the Wazuh integration; run one or the other.
+[Unit]
+Description=alert-triage alerts.json watcher
+After=wazuh-manager.service
+
+[Service]
+User=alert-triage
+SupplementaryGroups=wazuh
+WorkingDirectory=/opt/llm-alert-triage
+EnvironmentFile=-/etc/alert-triage.env
+ExecStart=/opt/llm-alert-triage/.venv/bin/alert-triage watch -c ml --min-level 7 \
+    --out /var/log/alert-triage/triage.json /var/ossec/logs/alerts/alerts.json
+Restart=on-failure
+LogsDirectory=alert-triage
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

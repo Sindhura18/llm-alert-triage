@@ -21,3 +21,12 @@ def test_missing_file_gives_empty_context(tmp_path):
     ctx = TriageContext.load(tmp_path / "nope.toml")
     assert ctx.trusted_networks == ()
     assert ctx.is_external_ip("192.0.2.1")
+
+
+def test_timezone_from_file_and_env(tmp_path, monkeypatch):
+    cfg = tmp_path / "t.toml"
+    cfg.write_text('[estate]\ntimezone = "Asia/Kolkata"\n')
+    assert TriageContext.load(cfg).timezone == "Asia/Kolkata"
+    monkeypatch.setenv("TRIAGE_TIMEZONE", "Europe/Berlin")
+    assert TriageContext.load(cfg).timezone == "Europe/Berlin"
+    assert TriageContext.load(tmp_path / "missing.toml").timezone == "Europe/Berlin"

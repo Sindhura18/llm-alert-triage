@@ -115,7 +115,86 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t llm-alert-triage:ci .
-      - run: docker run --rm llm-alert-triage:ci eval -q
+      - name: Offline eval inside the image
+        run: docker run --rm llm-alert-triage:ci eval -q -c ml --max-dangerous-misses 0
+      - name: API smoke test
+        run: |
+          # random per run, so no token is written in this file
+          TOKEN=$(openssl rand -hex 16)
+          docker run -d --name api -p 8080:8080 -e TRIAGE_API_TOKEN="$TOKEN" llm-alert-triage:ci
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/healthz && break; sleep 1; done
+          cat > /tmp/alert.json <<'JSON'
+          {"id": "1", "rule": {"id": "110101", "level": 12, "description": "sshd: successful login after brute force from the same source", "groups": ["sshd", "authentication_success", "bruteforce"], "mitre": {"id": ["T1110"], "tactic": ["Credential Access"]}}, "agent": {"id": "000", "name": "lab-manager"}, "predecoder": {"hostname": "lab-01"}, "data": {"srcip": "203.0.113.10", "dstuser": "bob"}, "full_log": "Accepted password for bob from 203.0.113.10 port 50100 ssh2"}
+          JSON
+          curl -sf -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+            --data @/tmp/alert.json http://127.0.0.1:8080/v1/classify | tee /tmp/verdict.json
+          python3 -c "import json; assert json.load(open('/tmp/verdict.json'))['triage']['label'] == 'actionable'"
+          code=$(curl -s -o /dev/null -w '%{http_code}' --data @/tmp/alert.json http://127.0.0.1:8080/v1/classify)
+          test "$code" = 401
+          curl -sf http://127.0.0.1:8080/metrics
+      - if: failure()
+        run: docker logs api
+
+  lab:
+    # The whole live pipeline in a real Wazuh manager: log lines in, Wazuh
+    # alerts, triage through the integration, verdict alerts back out.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start the lab
+        run: docker compose -f lab/compose.yml up -d --build --wait api wazuh
+      - name: Fire scenarios and check verdicts
+        run: python3 lab/smoke_test.py
+      - name: Lab logs
+        if: failure()
+        run: |
+          docker compose -f lab/compose.yml logs --tail 80
+          docker compose -f lab/compose.yml exec -T wazuh grep -iE "integrat|error" /var/ossec/logs/ossec.log | tail -40 || true
+
+  wazuh-rules:
+    # Loads the verdict rules into a real Wazuh manager and checks each label
+    # fires the right rule.
+    runs-on: ubuntu-latest
+    env:
+      WAZUH_IMAGE: wazuh/wazuh-manager:4.14.5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start Wazuh manager
+        run: |
+          docker run -d --name wazuh "$WAZUH_IMAGE"
+          for i in $(seq 1 90); do
+            if docker exec wazuh /var/ossec/bin/wazuh-control status 2>/dev/null | grep -q "wazuh-analysisd is running"; then
+              echo "manager up after $((i * 2))s"; exit 0
+            fi
+            sleep 2
+          done
+          docker logs wazuh | tail -50
+          exit 1
+      - name: Install rules and check syntax
+        run: |
+          docker cp wazuh/alert_triage_rules.xml wazuh:/var/ossec/etc/rules/alert_triage_rules.xml
+          docker exec wazuh chown wazuh:wazuh /var/ossec/etc/rules/alert_triage_rules.xml
+          docker exec -w /var/ossec wazuh /var/ossec/bin/wazuh-analysisd -t
+      - name: Reload
+        run: |
+          docker exec wazuh /var/ossec/bin/wazuh-control restart
+          for i in $(seq 1 60); do
+            if docker exec wazuh /var/ossec/bin/wazuh-control status 2>/dev/null | grep -q "wazuh-analysisd is running"; then
+              sleep 5; exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+      - name: Integration script runs on Wazuh's bundled Python
+        run: |
+          docker cp wazuh/integrations/custom-alert-triage wazuh:/var/ossec/integrations/
+          docker cp wazuh/integrations/custom-alert-triage.py wazuh:/var/ossec/integrations/
+          docker exec wazuh sh -c 'echo "{}" > /tmp/a.json'
+          # No API is listening, so it must log the failure and exit 1, not crash.
+          docker exec wazuh /var/ossec/integrations/custom-alert-triage /tmp/a.json "" http://127.0.0.1:9/v1/classify || test $? -eq 1
+          docker exec wazuh grep "triage API call failed" /var/ossec/logs/integrations.log
+      - name: Rule tests
+        run: python3 scripts/test_wazuh_rules.py wazuh
 
   secrets:
     runs-on: ubuntu-latest

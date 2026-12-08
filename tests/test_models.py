@@ -53,3 +53,14 @@ def test_verdict_to_dict():
         "confidence": 0.123,
         "classifier": "baseline",
     }
+
+
+def test_host_comes_from_syslog_header_for_manager_read_logs():
+    doc = {
+        "rule": {"id": "5715", "level": 3},
+        "agent": {"id": "000", "name": "lab-manager"},
+        "predecoder": {"hostname": "lab-db-01"},
+    }
+    assert Alert.from_wazuh(doc).agent_name == "lab-db-01"
+    doc["agent"] = {"id": "003", "name": "web-agent"}
+    assert Alert.from_wazuh(doc).agent_name == "web-agent"

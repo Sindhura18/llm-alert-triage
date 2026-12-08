@@ -1,0 +1,10 @@
+<!-- Add inside <ossec_config> on the Wazuh manager, then restart it. -->
+<integration>
+  <name>custom-alert-triage</name>
+  <hook_url>http://127.0.0.1:8080/v1/classify</hook_url>
+  <!-- Optional: same value as TRIAGE_API_TOKEN on the API. -->
+  <api_key></api_key>
+  <!-- Which alerts to triage. Start narrow; level 7+ is a sensible first cut. -->
+  <level>7</level>
+  <alert_format>json</alert_format>
+</integration>

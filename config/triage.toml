@@ -10,3 +10,7 @@ service_accounts = ["deploy", "ansible", "backup"]
 
 # People expected to log in and run privileged commands.
 admin_accounts = ["alice"]
+
+# Local time zone of the estate (IANA name, e.g. "Asia/Kolkata"). Used to tell
+# night-time and maintenance-window activity apart from the working day.
+timezone = "UTC"

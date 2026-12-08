@@ -1,0 +1,65 @@
+# Live lab: a real Wazuh manager triaging real alerts as they fire.
+#   make lab        start everything and follow the verdicts
+#   make lab-down   stop and delete the lab
+name: alert-triage-lab
+
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: llm-alert-triage:local
+    environment:
+      TRIAGE_CLASSIFIER: ${TRIAGE_CLASSIFIER:-ml}
+      TRIAGE_TIMEZONE: ${TRIAGE_TIMEZONE:-UTC}
+      TRIAGE_LLM_BASE_URL: ${TRIAGE_LLM_BASE_URL:-}
+      TRIAGE_LLM_MODEL: ${TRIAGE_LLM_MODEL:-}
+      TRIAGE_LLM_API_KEY: ${TRIAGE_LLM_API_KEY:-}
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  wazuh:
+    build:
+      context: ..
+      dockerfile: lab/Dockerfile.wazuh
+    image: alert-triage-lab-wazuh:local
+    hostname: lab-manager
+    depends_on:
+      api:
+        condition: service_healthy
+    volumes:
+      - lab-logs:/var/log/lab
+      - wazuh-logs:/var/ossec/logs
+
+  # Writes log lines for a random mix of normal and malicious activity.
+  traffic:
+    image: python:3.12-slim
+    depends_on:
+      wazuh:
+        condition: service_healthy
+    command: ["python3", "-u", "/lab/traffic.py", "${LAB_TRAFFIC_MODE:-run}"]
+    environment:
+      LAB_MIN_PAUSE: ${LAB_MIN_PAUSE:-4}
+      LAB_MAX_PAUSE: ${LAB_MAX_PAUSE:-12}
+    volumes:
+      - ./traffic.py:/lab/traffic.py:ro
+      - lab-logs:/var/log/lab
+
+  # Prints each verdict as Wazuh raises it.
+  feed:
+    image: llm-alert-triage:local
+    depends_on:
+      wazuh:
+        condition: service_healthy
+    entrypoint: ["alert-triage", "feed", "--all", "/var/ossec/logs/alerts/alerts.json"]
+    environment:
+      FORCE_COLOR: "1"
+      TRIAGE_TIMEZONE: ${TRIAGE_TIMEZONE:-UTC}
+    # alerts.json belongs to the wazuh group (gid 999 in the manager image).
+    user: "10001:999"
+    volumes:
+      - wazuh-logs:/var/ossec/logs:ro
+
+volumes:
+  lab-logs:
+  wazuh-logs:

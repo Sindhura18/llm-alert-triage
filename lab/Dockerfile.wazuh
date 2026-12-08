@@ -1,0 +1,17 @@
+# Stock Wazuh manager plus the lab rules, the triage integration and the lab
+# log sources. The image's init script copies /wazuh-config-mount into
+# /var/ossec at start-up. That copy makes files root-owned, so the integration
+# must be world-executable (755) for integratord, which runs as wazuh.
+FROM wazuh/wazuh-manager:4.14.5
+
+COPY wazuh/alert_triage_rules.xml lab/lab_rules.xml /wazuh-config-mount/etc/rules/
+COPY wazuh/integrations/custom-alert-triage wazuh/integrations/custom-alert-triage.py /wazuh-config-mount/integrations/
+COPY lab/ossec-lab.conf /tmp/ossec-lab.conf
+
+RUN cat /var/ossec/etc/ossec.conf /tmp/ossec-lab.conf > /wazuh-config-mount/etc/ossec.conf \
+ && chmod 755 /wazuh-config-mount/integrations/custom-alert-triage* \
+ && mkdir -p /var/log/lab \
+ && touch /var/log/lab/auth.log /var/log/lab/access.log
+
+HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=12 \
+  CMD /var/ossec/bin/wazuh-control status | grep -q "wazuh-analysisd is running"

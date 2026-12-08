@@ -1,0 +1,35 @@
+<!--
+  Rules for verdicts written back by the custom-alert-triage integration.
+  IDs 111000-111099 are reserved for this project.
+-->
+<group name="alert_triage,">
+
+  <rule id="111000" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="integration">^alert-triage$</field>
+    <description>alert-triage verdict</description>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="111001" level="12">
+    <if_sid>111000</if_sid>
+    <field name="alert_triage.label">^actionable$</field>
+    <description>Triage: actionable - $(alert_triage.source.description) on $(alert_triage.source.host): $(alert_triage.reason)</description>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="111002" level="7">
+    <if_sid>111000</if_sid>
+    <field name="alert_triage.label">^needs-context$</field>
+    <description>Triage: needs context - $(alert_triage.source.description) on $(alert_triage.source.host): $(alert_triage.reason)</description>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="111003" level="3">
+    <if_sid>111000</if_sid>
+    <field name="alert_triage.label">^benign$</field>
+    <description>Triage: benign - $(alert_triage.source.description) on $(alert_triage.source.host)</description>
+    <options>no_full_log</options>
+  </rule>
+
+</group>

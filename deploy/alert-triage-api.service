@@ -1,0 +1,18 @@
+# Native install on the Wazuh manager; see README "Run it on a Wazuh manager".
+[Unit]
+Description=alert-triage HTTP API
+After=network-online.target
+
+[Service]
+User=alert-triage
+WorkingDirectory=/opt/llm-alert-triage
+EnvironmentFile=-/etc/alert-triage.env
+ExecStart=/opt/llm-alert-triage/.venv/bin/alert-triage serve -c ml --host 127.0.0.1 --port 8080
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
