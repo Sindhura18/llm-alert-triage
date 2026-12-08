@@ -96,7 +96,15 @@ def _trainers() -> dict[str, Any]:
 
         return MLClassifier.train(alerts, labels, ctx, seed=seed)
 
-    return {"ml": ml}
+    def dl(alerts: list[Alert], labels: list[Label], ctx: TriageContext, seed: int) -> Any:
+        from alert_triage.classifiers.dl import DLClassifier
+
+        return DLClassifier.train(alerts, labels, ctx, seed=seed)
+
+    return {"ml": ml, "dl": dl}
+
+
+MODEL_FILES = {"ml": Path("models/ml.joblib"), "dl": Path("models/dl.pt")}
 
 
 def cmd_train(args: argparse.Namespace) -> int:
@@ -161,14 +169,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_generate)
 
     p = sub.add_parser("train", help="train a learned classifier and save it")
-    p.add_argument("model", choices=["ml"])
+    p.add_argument("model", choices=sorted(MODEL_FILES))
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     p.add_argument("--train-data", type=Path, help="labelled JSON Lines (default: generate)")
     p.add_argument("--samples", type=int, default=5000, help="alerts to generate")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--noise", type=float, default=0.03, help="fraction of labels to flip")
     p.add_argument("--holdout", type=float, default=0.2, help="fraction held out for scoring")
-    p.add_argument("--out", type=Path, help="where to save (default: models/<model>.joblib)")
+    p.add_argument(
+        "--out", type=Path, help="where to save (default: models/ml.joblib or models/dl.pt)"
+    )
     p.set_defaults(func=cmd_train)
     return parser
 
@@ -176,7 +186,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "train" and args.out is None:
-        args.out = Path(f"models/{args.model}.joblib")
+        args.out = MODEL_FILES[args.model]
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.WARNING,
         format="%(levelname)s %(name)s: %(message)s",

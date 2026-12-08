@@ -53,6 +53,14 @@ def test_generate_writes_jsonl(tmp_path, capsys):
     assert len(out.read_text().splitlines()) == 20
 
 
+def test_train_dl_default_path_is_pt(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("torch")
+    monkeypatch.chdir(tmp_path)
+    args = ["train", "dl", "--samples", "200", "--holdout", "0", "--config", str(CONFIG)]
+    assert main(args) == 0
+    assert (tmp_path / "models" / "dl.pt").exists()
+
+
 def test_train_then_compare(tmp_path, capsys, monkeypatch):
     pytest.importorskip("sklearn")
     model = tmp_path / "ml.joblib"

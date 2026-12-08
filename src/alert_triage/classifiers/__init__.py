@@ -20,9 +20,16 @@ def _ml(ctx: TriageContext) -> Classifier:
     return MLClassifier.load(context=ctx)
 
 
+def _dl(ctx: TriageContext) -> Classifier:
+    from alert_triage.classifiers.dl import DLClassifier
+
+    return DLClassifier.load(context=ctx)
+
+
 REGISTRY: dict[str, Factory] = {
     "baseline": lambda ctx: RuleBasedClassifier(ctx),
     "ml": _ml,
+    "dl": _dl,
     "llm": lambda ctx: LLMClassifier(LLMSettings.from_env(), ctx),
     "cascade": lambda ctx: CascadeClassifier(
         [(RuleBasedClassifier(ctx), 0.7), (LLMClassifier(LLMSettings.from_env(), ctx), 0.0)]
