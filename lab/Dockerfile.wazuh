@@ -2,6 +2,11 @@
 # log sources. The image's init script copies /wazuh-config-mount into
 # /var/ossec at start-up. That copy makes files root-owned, so the integration
 # must be world-executable (755) for integratord, which runs as wazuh.
+#
+# One decoder thread and one rule-matching thread: by default analysisd uses one
+# of each per CPU, so lines logcollector reads in the same pass can be matched
+# out of order, and a login can be checked before the brute force it follows
+# has raised 5763. The lab's correlation rules need the events in order.
 FROM wazuh/wazuh-manager:4.14.5
 
 COPY wazuh/alert_triage_rules.xml lab/lab_rules.xml /wazuh-config-mount/etc/rules/
@@ -10,6 +15,9 @@ COPY lab/ossec-lab.conf /tmp/ossec-lab.conf
 
 RUN cat /var/ossec/etc/ossec.conf /tmp/ossec-lab.conf > /wazuh-config-mount/etc/ossec.conf \
  && chmod 755 /wazuh-config-mount/integrations/custom-alert-triage* \
+ && { cat /var/ossec/etc/local_internal_options.conf; \
+      printf 'analysisd.event_threads=1\nanalysisd.rule_matching_threads=1\n'; } \
+    > /wazuh-config-mount/etc/local_internal_options.conf \
  && mkdir -p /var/log/lab \
  && touch /var/log/lab/auth.log /var/log/lab/access.log
 

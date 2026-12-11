@@ -74,6 +74,8 @@ def main() -> int:
         got = sorted({v["label"] for v in seen if v["rule_id"] == rule_id}) or ["no verdict"]
         print(f"FAIL  {scenario}: expected rule {rule_id} -> {label}, got {', '.join(got)}")
     print(f"{len(seen)} verdict alerts in alerts.json")
+    if pending:
+        print(f"rules with a verdict: {', '.join(sorted({v['rule_id'] for v in seen}))}")
     return 1 if pending else 0
 
 

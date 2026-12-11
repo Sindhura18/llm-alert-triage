@@ -140,7 +140,9 @@ def bruteforce(succeed: bool | None = None) -> None:
         syslog(host, f"sshd[{pid()}]", f"Failed password for {user} from {ip} port {port()} ssh2")
         time.sleep(0.3)
     if succeed if succeed is not None else rng.random() < 0.4:
-        time.sleep(1)
+        # Longer than logcollector's 2 s read loop, so the login reaches Wazuh
+        # in a later batch than the failures.
+        time.sleep(3)
         syslog(host, f"sshd[{pid()}]", f"Accepted password for {user} from {ip} port {port()} ssh2")
 
 
