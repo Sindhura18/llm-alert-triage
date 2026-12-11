@@ -68,7 +68,8 @@ class Alert:
             mitre_ids=tuple(mitre.get("id") or ()),
             mitre_tactics=tuple(mitre.get("tactic") or ()),
             agent_name=host,
-            srcip=data.get("srcip"),
+            # Suricata alerts relayed by Wazuh keep the eve.json field name.
+            srcip=data.get("srcip") or data.get("src_ip"),
             user=user,
             full_log=str(doc.get("full_log", "")),
             raw=doc,
