@@ -1,0 +1,11 @@
+# Estate for the AIT Alert Data Set (scripts/build_ait_dataset.py).
+# Every zone of the AIT testbed, including the simulated internet the attacker
+# works from, uses private address ranges, so "trusted network" can't tell the
+# attacker from staff here. Accounts are the simulated employees; none are
+# declared as service or admin accounts.
+
+[estate]
+trusted_networks = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+service_accounts = []
+admin_accounts = []
+timezone = "UTC"

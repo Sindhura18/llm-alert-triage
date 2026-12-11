@@ -68,3 +68,28 @@ def test_report_formats_and_serialises():
     data = report.to_dict()
     assert data["confusion"]["benign"]["actionable"] == 1
     assert data["per_label"]["actionable"]["precision"] == 0.5
+
+
+def test_triage_view_is_weighted_by_volume():
+    exs = examples(A, A, B, B)
+    exs[0] = LabelledAlert("big", A, "", exs[0].alert, weight=9.0)
+
+    class FirstOnly(Classifier):
+        name = "first-only"
+
+        def classify(self, alert):
+            return Verdict(A if alert.id == "0" else B, "x", 1.0, self.name)
+
+    report = evaluate(FirstOnly(), exs)
+    assert report.attacks_caught == pytest.approx(0.9)  # 9 of 10 actionable alerts
+    assert report.noise_closed == 1.0
+    assert report.to_analyst == pytest.approx(9 / 12)
+    assert report.volume == 12
+    assert report.dangerous_misses == ["x1"]
+
+
+def test_needs_context_counts_as_sent_to_an_analyst():
+    report = evaluate(Always(N), examples(A, B))
+    assert report.attacks_caught == 1.0
+    assert report.noise_closed == 0.0
+    assert "sent to an analyst 100% of 2 alerts" in format_report(report)
