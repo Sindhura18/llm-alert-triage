@@ -7,6 +7,7 @@ import contextlib
 import json
 import logging
 import os
+import random
 import signal
 import sys
 from collections.abc import Sequence
@@ -133,6 +134,12 @@ def cmd_eval(args: argparse.Namespace) -> int:
         recall = report.per_label[Label.ACTIONABLE].recall
         if recall < args.min_actionable_recall:
             failures.append(f"actionable recall {recall:.2f} < {args.min_actionable_recall:.2f}")
+    if args.min_attacks_caught is not None and report.attacks_caught < args.min_attacks_caught:
+        failures.append(
+            f"attacks caught {report.attacks_caught:.2f} < {args.min_attacks_caught:.2f}"
+        )
+    if args.min_noise_closed is not None and report.noise_closed < args.min_noise_closed:
+        failures.append(f"noise closed {report.noise_closed:.2f} < {args.min_noise_closed:.2f}")
     misses = len(report.dangerous_misses)
     if args.max_dangerous_misses is not None and misses > args.max_dangerous_misses:
         failures.append(f"{misses} dangerous misses > {args.max_dangerous_misses}")
@@ -178,11 +185,13 @@ MODEL_FILES = {"ml": Path("models/ml.joblib"), "dl": Path("models/dl.pt")}
 
 def cmd_train(args: argparse.Namespace) -> int:
     ctx = TriageContext.load(args.config)
-    if args.train_data:
-        examples = dataset.load(args.train_data)
-    else:
+    examples = [ex for path in args.train_data or () for ex in dataset.load(path)]
+    if not args.train_data or args.add_generated:
         records = synth.generate(args.samples, seed=args.seed, label_noise=args.noise)
-        examples = [dataset.LabelledAlert.from_record(r) for r in records]
+        examples += [dataset.LabelledAlert.from_record(r) for r in records]
+    if args.train_data:
+        # Files may be sorted by source; the held-out split is the tail.
+        random.Random(args.seed).shuffle(examples)
     split = int(len(examples) * (1 - args.holdout))
     train, holdout = examples[:split], examples[split:]
 
@@ -191,7 +200,7 @@ def cmd_train(args: argparse.Namespace) -> int:
     )
     print(f"trained {args.model} on {len(train)} alerts")
     if holdout:
-        print(f"\nheld-out split ({len(holdout)} generated alerts):")
+        print(f"\nheld-out split ({len(holdout)} alerts):")
         print(format_report(evaluate(clf, holdout), show_errors=False))
     clf.save(args.out)
     print(f"\nsaved model to {args.out}")
@@ -253,6 +262,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--max-dangerous-misses", type=int, help="fail if more actionable alerts become benign"
     )
+    p.add_argument(
+        "--min-attacks-caught",
+        type=float,
+        help="fail if a smaller (weighted) share of actionable alerts reaches an analyst",
+    )
+    p.add_argument(
+        "--min-noise-closed",
+        type=float,
+        help="fail if a smaller (weighted) share of benign alerts is closed",
+    )
     p.set_defaults(func=cmd_eval)
 
     p = sub.add_parser("compare", help="score several classifiers side by side")
@@ -273,7 +292,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("train", help="train a learned classifier and save it")
     p.add_argument("model", choices=sorted(MODEL_FILES))
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    p.add_argument("--train-data", type=Path, help="labelled JSON Lines (default: generate)")
+    p.add_argument(
+        "--train-data",
+        type=Path,
+        nargs="+",
+        help="labelled JSON Lines files (default: generate)",
+    )
+    p.add_argument(
+        "--add-generated", action="store_true", help="with --train-data, also add generated alerts"
+    )
     p.add_argument("--samples", type=int, default=5000, help="alerts to generate")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--noise", type=float, default=0.03, help="fraction of labels to flip")

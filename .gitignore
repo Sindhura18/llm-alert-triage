@@ -14,3 +14,4 @@ coverage.xml
 reports/
 models/
 data/train/
+data/real/

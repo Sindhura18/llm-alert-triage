@@ -66,15 +66,28 @@ def _zone(name: str) -> ZoneInfo:
         return ZoneInfo("UTC")
 
 
+def alert_time(alert: Alert) -> datetime | None:
+    """When the alert fired, from alerts.json or an indexer export."""
+    raw = alert.raw or {}
+    if ts := raw.get("timestamp"):
+        try:
+            # alerts.json: 2026-12-08T06:18:31.123+0000
+            return datetime.strptime(ts[:19] + ts[23:28], "%Y-%m-%dT%H:%M:%S%z")
+        except (TypeError, ValueError):
+            return None
+    if ts := raw.get("@timestamp"):
+        try:
+            # wazuh-alerts-* index: 2022-01-21T00:02:27.000000Z
+            return datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return None
+
+
 def hour_kind(alert: Alert, ctx: TriageContext | None = None) -> str:
     """Bucket the alert's local hour (in the estate's time zone)."""
-    ts = alert.raw.get("timestamp") if alert.raw else None
-    if not ts:
-        return "hour_unknown"
-    try:
-        # Wazuh writes e.g. 2026-12-08T06:18:31.123+0000
-        when = datetime.strptime(ts[:19] + ts[23:28], "%Y-%m-%dT%H:%M:%S%z")
-    except ValueError:
+    when = alert_time(alert)
+    if when is None:
         return "hour_unknown"
     hour = when.astimezone(_zone(ctx.timezone if ctx else "UTC")).hour
     if 1 <= hour <= 3:

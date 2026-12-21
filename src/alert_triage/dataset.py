@@ -3,6 +3,9 @@
 Each line is one object::
 
     {"id": "...", "label": "actionable", "rationale": "...", "alert": { <Wazuh alert> }}
+
+An optional ``weight`` says how many real alerts the example stands for, when
+a set keeps a sample of a much larger stream (default 1).
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ class LabelledAlert:
     label: Label
     rationale: str
     alert: Alert
+    weight: float = 1.0
 
     @classmethod
     def from_record(cls, record: dict[str, Any]) -> LabelledAlert:
@@ -30,6 +34,7 @@ class LabelledAlert:
             label=Label.parse(record["label"]),
             rationale=str(record.get("rationale", "")),
             alert=Alert.from_wazuh(record["alert"]),
+            weight=float(record.get("weight", 1.0)),
         )
 
 

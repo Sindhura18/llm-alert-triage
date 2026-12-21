@@ -110,6 +110,57 @@ jobs:
           name: eval-report
           path: reports/
 
+  real-alerts:
+    # Real Wazuh alerts from the public AIT Alert Data Set (docs/real-data.md).
+    # Scored on four testbed networks that no model is trained on.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[ml]"
+      - uses: actions/cache@v6
+        with:
+          path: data/real/source
+          key: ait-ads-${{ hashFiles('scripts/build_ait_dataset.py') }}
+      - name: Build the labelled sets
+        run: python3 scripts/build_ait_dataset.py
+      - name: Score models trained on generated alerts only
+        run: |
+          mkdir -p reports
+          alert-triage train ml --out models/ml-generated.joblib > /dev/null
+          TRIAGE_ML_MODEL=models/ml-generated.joblib alert-triage compare baseline ml \
+            --config config/ait.toml --dataset data/real/ait-eval.jsonl | tee reports/real-generated.txt
+      - name: Train on four other real networks plus generated alerts
+        run: |
+          alert-triage train ml --config config/ait.toml \
+            --train-data data/real/ait-train.jsonl --add-generated | tee reports/real-train.txt
+      - name: Evaluate on real alerts
+        run: |
+          alert-triage eval -c ml -q --config config/ait.toml --dataset data/real/ait-eval.jsonl \
+            --min-attacks-caught 0.95 --min-noise-closed 0.95 | tee reports/real-ml.txt
+      - name: Still good on the golden set
+        run: |
+          alert-triage eval -c ml -q --min-macro-f1 0.85 --max-dangerous-misses 1 \
+            | tee reports/golden-mixed.txt
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo '## Real alerts (AIT-ADS), models trained on generated alerts only'
+            echo '```'; cat reports/real-generated.txt; echo '```'
+            echo '## Real alerts, ML trained on other real networks plus generated alerts'
+            echo '```'; cat reports/real-ml.txt; echo '```'
+            echo '## Golden set, same model'; echo '```'; cat reports/golden-mixed.txt; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: real-alerts-report
+          path: reports/
+
   docker:
     runs-on: ubuntu-latest
     steps:

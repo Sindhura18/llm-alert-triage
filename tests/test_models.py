@@ -64,3 +64,10 @@ def test_host_comes_from_syslog_header_for_manager_read_logs():
     assert Alert.from_wazuh(doc).agent_name == "lab-db-01"
     doc["agent"] = {"id": "003", "name": "web-agent"}
     assert Alert.from_wazuh(doc).agent_name == "web-agent"
+
+
+def test_suricata_alert_relayed_by_wazuh_keeps_its_source_ip():
+    alert = Alert.from_wazuh(
+        {"rule": {"id": "86601"}, "data": {"src_ip": "198.51.100.7", "dest_ip": "192.0.2.1"}}
+    )
+    assert alert.srcip == "198.51.100.7"

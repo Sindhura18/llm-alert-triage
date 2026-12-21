@@ -49,3 +49,13 @@ def test_hour_is_judged_in_the_estate_time_zone():
     assert (
         hour_kind(alert, TriageContext(timezone="Not/AZone")) == "hour_night"
     )  # falls back to UTC
+
+
+def test_hour_from_an_indexer_export():
+    from alert_triage.config import TriageContext
+    from alert_triage.features import hour_kind
+
+    alert = Alert.from_wazuh({"@timestamp": "2022-01-21T13:02:27.000000Z", "rule": {}})
+    assert hour_kind(alert, TriageContext()) == "hour_day"
+    bad = Alert.from_wazuh({"@timestamp": "yesterday", "rule": {}})
+    assert hour_kind(bad, TriageContext()) == "hour_unknown"

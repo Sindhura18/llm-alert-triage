@@ -4,6 +4,12 @@ Reports per-label precision, recall, F1 and support, overall accuracy and
 macro-F1, a confusion matrix, and the number of *dangerous misses*:
 actionable alerts the classifier would have closed as benign. In a SOC that
 last number matters more than any average.
+
+It also reports the triage view, which needs no ``needs-context`` ground
+truth and so works on real data too: the share of actionable alerts that reach
+an analyst (anything but ``benign``), the share of benign alerts closed, and
+the share of all alerts sent to an analyst. These are weighted by how many
+alerts each example stands for (``LabelledAlert.weight``).
 """
 
 from __future__ import annotations
@@ -39,6 +45,10 @@ class EvalReport:
     confusion: dict[Label, dict[Label, int]]
     dangerous_misses: list[str]
     mean_latency_ms: float
+    attacks_caught: float = 0.0
+    noise_closed: float = 0.0
+    to_analyst: float = 0.0
+    volume: float = 0.0
     errors: list[dict[str, str]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -61,6 +71,10 @@ class EvalReport:
             },
             "dangerous_misses": self.dangerous_misses,
             "mean_latency_ms": round(self.mean_latency_ms, 3),
+            "attacks_caught": round(self.attacks_caught, 4),
+            "noise_closed": round(self.noise_closed, 4),
+            "to_analyst": round(self.to_analyst, 4),
+            "volume": round(self.volume, 1),
             "errors": self.errors,
         }
 
@@ -95,6 +109,29 @@ def score(
     return per_label, confusion, accuracy, macro_f1
 
 
+def triage_view(
+    examples: Sequence[LabelledAlert], y_pred: Sequence[Label]
+) -> tuple[float, float, float, float]:
+    """(attacks caught, noise closed, share sent to an analyst, total weight)."""
+    weight: dict[Label, float] = {label: 0.0 for label in LABELS}
+    caught = closed = escalated = 0.0
+    for ex, pred in zip(examples, y_pred, strict=True):
+        weight[ex.label] += ex.weight
+        if pred is not Label.BENIGN:
+            escalated += ex.weight
+            if ex.label is Label.ACTIONABLE:
+                caught += ex.weight
+        elif ex.label is Label.BENIGN:
+            closed += ex.weight
+    volume = sum(weight.values())
+    return (
+        _safe_div(caught, weight[Label.ACTIONABLE]),
+        _safe_div(closed, weight[Label.BENIGN]),
+        _safe_div(escalated, volume),
+        volume,
+    )
+
+
 def evaluate(classifier: Classifier, examples: Sequence[LabelledAlert]) -> EvalReport:
     started = time.perf_counter()
     predictions: list[Verdict] = classifier.classify_batch([ex.alert for ex in examples])
@@ -103,6 +140,7 @@ def evaluate(classifier: Classifier, examples: Sequence[LabelledAlert]) -> EvalR
     y_true = [ex.label for ex in examples]
     y_pred = [v.label for v in predictions]
     per_label, confusion, accuracy, macro_f1 = score(y_true, y_pred)
+    caught, closed, to_analyst, volume = triage_view(examples, y_pred)
 
     errors = [
         {
@@ -129,6 +167,10 @@ def evaluate(classifier: Classifier, examples: Sequence[LabelledAlert]) -> EvalR
         confusion=confusion,
         dangerous_misses=dangerous,
         mean_latency_ms=_safe_div(elapsed * 1000, len(examples)),
+        attacks_caught=caught,
+        noise_closed=closed,
+        to_analyst=to_analyst,
+        volume=volume,
         errors=errors,
     )
 
@@ -149,7 +191,10 @@ def format_report(report: EvalReport, show_errors: bool = True) -> str:
         f"accuracy: {report.accuracy:.2f}    macro-F1: {report.macro_f1:.2f}    "
         f"mean latency: {report.mean_latency_ms:.2f} ms",
         f"dangerous misses (actionable -> benign): {len(report.dangerous_misses)}"
-        + (f"  {', '.join(report.dangerous_misses)}" if report.dangerous_misses else ""),
+        + (f"  {', '.join(_shorten(report.dangerous_misses))}" if report.dangerous_misses else ""),
+        f"triage: attacks caught {report.attacks_caught:.2f}    noise closed "
+        f"{report.noise_closed:.2f}    sent to an analyst {report.to_analyst:.0%} "
+        f"of {report.volume:,.0f} alerts",
         "",
         "confusion matrix (rows = true, columns = predicted)",
         f"{'':<{width}}" + "".join(f"{label.value:>{width}}" for label in LABELS),
@@ -167,17 +212,22 @@ def format_report(report: EvalReport, show_errors: bool = True) -> str:
     return "\n".join(lines)
 
 
+def _shorten(ids: Sequence[str], limit: int = 20) -> list[str]:
+    return [*ids[:limit], f"... {len(ids) - limit} more"] if len(ids) > limit else list(ids)
+
+
 def format_comparison(reports: Sequence[EvalReport]) -> str:
     """One row per classifier, for choosing between them."""
     header = (
         f"{'classifier':<12}{'accuracy':>10}{'macro-F1':>10}{'act. recall':>13}"
-        f"{'dangerous':>11}{'ms/alert':>10}"
+        f"{'dangerous':>11}{'caught':>8}{'closed':>8}{'analyst':>9}{'ms/alert':>10}"
     )
     lines = [header, "-" * len(header)]
     for r in reports:
         lines.append(
             f"{r.classifier:<12}{r.accuracy:>10.2f}{r.macro_f1:>10.2f}"
             f"{r.per_label[Label.ACTIONABLE].recall:>13.2f}{len(r.dangerous_misses):>11}"
+            f"{r.attacks_caught:>8.2f}{r.noise_closed:>8.2f}{r.to_analyst:>9.0%}"
             f"{r.mean_latency_ms:>10.2f}"
         )
     return "\n".join(lines)

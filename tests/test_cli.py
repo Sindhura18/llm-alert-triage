@@ -75,3 +75,17 @@ def test_train_then_compare(tmp_path, capsys, monkeypatch):
     )
     table = capsys.readouterr().out
     assert "baseline" in table and "ml" in table and "macro-F1" in table
+
+
+def test_train_on_several_files_plus_generated(tmp_path, capsys):
+    pytest.importorskip("sklearn")
+    model = tmp_path / "ml.joblib"
+    args = ["train", "ml", "--config", str(CONFIG), "--out", str(model), "--samples", "300"]
+    assert main([*args, "--train-data", str(GOLDEN), str(GOLDEN), "--add-generated"]) == 0
+    assert "trained ml on 288 alerts" in capsys.readouterr().out  # 80% of 60 + 300
+
+
+def test_quality_gates_on_triage_view(capsys):
+    assert main(["eval", "-q", "--min-attacks-caught", "0.99"]) == 1
+    assert "attacks caught" in capsys.readouterr().err
+    assert main(["eval", "-q", "--min-noise-closed", "0.5"]) == 0

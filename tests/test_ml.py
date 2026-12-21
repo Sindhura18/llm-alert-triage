@@ -61,3 +61,13 @@ def test_load_rejects_unknown_format(tmp_path):
     joblib.dump({"format": 0, "pipeline": None}, path)
     with pytest.raises(ValueError, match="format"):
         MLClassifier.load(path)
+
+
+def test_two_label_training_data_explains_both_labels(golden):
+    from alert_triage.models import Label
+
+    pairs = [e for e in golden if e.label is not Label.NEEDS_CONTEXT] * 2
+    clf = MLClassifier.train([e.alert for e in pairs], [e.label for e in pairs])
+    verdicts = clf.classify_batch([e.alert for e in pairs])
+    assert {v.label for v in verdicts} == {Label.ACTIONABLE, Label.BENIGN}
+    assert all(v.reason != "top signals: none" for v in verdicts)

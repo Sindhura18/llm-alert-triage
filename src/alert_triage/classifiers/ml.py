@@ -131,7 +131,10 @@ class MLClassifier(Classifier):
         """Tokens contributing most to ``class_index`` for one TF-IDF row."""
         clf = self.pipeline.named_steps["clf"]
         names = self.pipeline.named_steps["tfidf"].get_feature_names_out()
-        coef = clf.coef_[class_index]
+        coef = clf.coef_[class_index] if len(clf.coef_) > 1 else clf.coef_[0]
+        if len(clf.coef_) == 1 and class_index == 0:
+            # Two classes: scikit-learn keeps one row of weights, for the second.
+            coef = -coef
         row = features.tocoo()
         contributions = sorted(
             ((value * coef[col], names[col]) for col, value in zip(row.col, row.data, strict=True)),
