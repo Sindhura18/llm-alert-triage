@@ -239,7 +239,7 @@ Both learned models get the same two golden alerts wrong: B07 (a PAM session for
 The golden set and the generator were written by the same person, so their scores are optimistic. The [AIT Alert Data Set](https://doi.org/10.5281/zenodo.8263181) (Landauer, Skopik and Wurzenberger, CC BY 4.0) is 2.3 million alerts from a real Wazuh manager, with Suricata alerts relayed through it, reading the logs of eight simulated company networks. Staff do their normal work there, and one multi-step attack runs in each network: scans, WordPress exploitation, a web shell, password cracking, privilege escalation and DNS exfiltration. The authors' per-alert files say which alerts came from attack activity. Those become `actionable` and alerts outside every attack phase become `benign`.
 
 ```bash
-make real-data    # download ~100 MB, build data/real/ait-eval.jsonl and ait-train.jsonl
+make real-data    # download ~100 MB, build data/real/ait-eval.jsonl, ait-train.jsonl and the full stream
 make eval-real    # score models trained on generated alerts, then on real networks + generated
 ```
 
@@ -254,10 +254,29 @@ Four networks are for evaluation only and the other four for training. Repeated 
 
 The model trained only on generated alerts loses everything it showed on the golden set. The model trained only on real networks has never seen the golden set's attack types. Trained on both, it works on both. CI checks that model on real alerts (at least 0.95 caught and 0.95 closed) and on the golden set.
 
-Almost all of the attack volume the real-only model misses is one DNS exfiltration: 25,707 "Observed DNS Query to .biz TLD" alerts that each look exactly like staff traffic. Only their number gives them away, and no single-alert classifier sees that; grouping alerts per host over time would. The method, the DL results and the other findings are in [docs/real-data.md](docs/real-data.md). Running on real data also fixed three bugs:
+Almost all of the attack volume the real-only model misses is one DNS exfiltration: 25,707 "Observed DNS Query to .biz TLD" alerts that each look exactly like staff traffic. Only their number gives them away, and no single-alert classifier sees that. Grouping, below, does. The method, the DL results and the other findings are in [docs/real-data.md](docs/real-data.md). Running on real data also fixed three bugs:
 - Suricata's `src_ip` wasn't read.
 - Indexer exports carry `@timestamp`, which wasn't parsed.
 - The ML model crashed explaining itself when trained on only two labels.
+
+## Incidents
+
+Even a perfect per-alert classifier hands an analyst every alert of an attack: a WordPress scan raises 7,700 in a minute. `alert-triage incidents` groups alerts into incidents and counts **tickets**, one per escalated incident.
+
+- **Key:** alerts are grouped by source IP on any host, or by host and user when there is no source IP.
+- **Closing:** an incident closes after 30 minutes of quiet, and a quiet incident also closes after an hour.
+- **Verdict:** an incident takes its most severe alert's verdict.
+
+```bash
+make incidents    # all 320,489 real alerts from the evaluation networks, grouped
+```
+
+| Trained on | Classifier | Alerts to analyst | Tickets | Attack incidents caught | Noise incidents closed |
+|---|---|---|---|---|---|
+| nothing | baseline | 120,513 | 7,779 | 11 of 25 | 14% |
+| real networks + generated | **ml** | **51,609** | **31** | **24 of 25** | **99.9%** |
+
+With the best model, 51,609 alerts become 31 tickets: 24 for the four attacks and 7 false. The DNS exfiltration is two tickets. Grouping doesn't rescue a weak classifier: the baseline still raises 7,779 tickets. A volume check ("ten times louder than usual") was tried and dropped: the exfiltration runs steadily from the first hour of the data, so nothing marks it as louder than usual. CI gates the ML model at ≥ 0.95 attack incidents caught and ≤ 50 tickets. Details and the findings behind the rules are in [docs/incidents.md](docs/incidents.md).
 
 ## LLM classifier
 
@@ -292,15 +311,16 @@ src/alert_triage/
   synth.py           seeded generator of labelled training alerts
   redaction.py       pseudonymisation before anything leaves the network
   evaluation.py      metrics, confusion matrix, report
+  incidents.py       group alerts into incidents, score tickets
   service.py         alerts.json follower and HTTP API
-  cli.py             alert-triage classify | watch | feed | serve | eval | compare | generate | train
+  cli.py             alert-triage classify | watch | feed | serve | eval | incidents | compare | generate | train
 config/triage.toml   example estate for the synthetic lab
 config/ait.toml      estate for the AIT Alert Data Set
 lab/                 live lab: Wazuh image, lab rules, traffic generator, compose, smoke test
 wazuh/               integration script, verdict rules, ossec.conf snippet
 deploy/              systemd units for a native install
 data/eval/           labelled evaluation set (JSON Lines)
-docs/                labelling guide, real-data method and results
+docs/                labelling guide, real-data and incident method and results
 scripts/             AIT Alert Data Set builder, Wazuh rule checks
 tests/               unit tests, including checks that the data stays synthetic
 ```
@@ -313,7 +333,7 @@ Every push and pull request runs:
 - the tests on Python 3.11–3.13, plus once without the ML extra to prove the core still works without it
 - the PyTorch tests on CPU-only PyTorch
 - the evaluation: score the baseline, train the ML and DL models from scratch, score them, and compare all three. Each has a quality gate: baseline macro-F1 ≥ 0.70 with at most 1 dangerous miss; ML macro-F1 ≥ 0.85 with none; DL macro-F1 ≥ 0.70 with none. The reports are attached as build artifacts and shown in the job summary.
-- real alerts: download the AIT Alert Data Set (cached), score a model trained on generated alerts only, then train on four real networks plus generated alerts and gate it on the other four (attacks caught and noise closed ≥ 0.95) and on the golden set
+- real alerts: download the AIT Alert Data Set (cached), score a model trained on generated alerts only, then train on four real networks plus generated alerts and gate it on the other four (attacks caught and noise closed ≥ 0.95) and on the golden set; then group every evaluation alert into incidents and gate the tickets (attack incidents caught ≥ 0.95, at most 50 tickets)
 - a Docker build, the offline eval inside the image, and an API smoke test against the running container
 - the live lab: real Wazuh manager, scenarios fired as log lines, and a check that each produces the expected verdict alert through the integration
 - the verdict rules loaded into a real Wazuh manager (4.14.5): syntax check, then `wazuh-logtest` confirms each label fires its rule; the integration script is run with Wazuh's bundled Python
@@ -328,7 +348,7 @@ Every push and pull request runs:
 - [ ] Cascade `baseline -> ml -> llm` with tuned thresholds
 - [x] Run against a live Wazuh manager: integration, watcher, API, live lab
 - [x] Score on real alerts (AIT Alert Data Set) from networks the models never saw
-- [ ] Group alerts per host and source over time, so floods like DNS exfiltration are judged as one incident
+- [x] Group alerts per source and host over time, so floods like DNS exfiltration are one ticket
 - [ ] Grow the golden set and add a second labeller to measure agreement
 
 ## Limitations

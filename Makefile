@@ -3,7 +3,7 @@ PYTHON ?= python3
 VENV   := .venv
 BIN    := $(VENV)/bin
 
-.PHONY: help setup setup-dl train train-dl eval compare real-data eval-real serve test lint docker lab lab-up lab-feed lab-attack lab-test lab-down clean
+.PHONY: help setup setup-dl train train-dl eval compare real-data eval-real incidents serve test lint docker lab lab-up lab-feed lab-attack lab-test lab-down clean
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -35,7 +35,10 @@ compare: train ## side-by-side table
 	$(BIN)/alert-triage compare baseline ml
 
 data/real/ait-eval.jsonl:
-	$(PYTHON) scripts/build_ait_dataset.py
+	$(PYTHON) scripts/build_ait_dataset.py --stream
+
+data/real/ait-eval-stream.jsonl.gz:
+	$(PYTHON) scripts/build_ait_dataset.py --stream
 
 real-data: data/real/ait-eval.jsonl ## download the AIT Alert Data Set (~100 MB) and build labelled sets
 
@@ -47,6 +50,13 @@ eval-real: real-data setup ## score on real alerts: generated-only training vs a
 	  --train-data data/real/ait-train.jsonl --add-generated > /dev/null
 	TRIAGE_ML_MODEL=models/ml-real.joblib $(BIN)/alert-triage compare baseline ml \
 	  --config config/ait.toml --dataset data/real/ait-eval.jsonl
+
+incidents: real-data data/real/ait-eval-stream.jsonl.gz setup ## group the real alert stream into incidents: alerts vs tickets
+	$(BIN)/alert-triage incidents --config config/ait.toml --dataset data/real/ait-eval-stream.jsonl.gz
+	$(BIN)/alert-triage train ml --config config/ait.toml --out models/ml-real.joblib \
+	  --train-data data/real/ait-train.jsonl --add-generated > /dev/null
+	TRIAGE_ML_MODEL=models/ml-real.joblib $(BIN)/alert-triage incidents -c ml \
+	  --config config/ait.toml --dataset data/real/ait-eval-stream.jsonl.gz
 
 serve: train ## run the HTTP API on 127.0.0.1:8080 with the ML model
 	$(BIN)/alert-triage serve -c ml

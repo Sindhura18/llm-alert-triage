@@ -78,3 +78,11 @@ def test_sample_does_not_depend_on_per_group_order(ait, source):
     small, _ = ait.build_scenario(*source, "toy", per_group=1)
     large, _ = ait.build_scenario(*source, "toy", per_group=3)
     assert {r["id"] for r in small} <= {r["id"] for r in large}
+
+
+def test_stream_keeps_every_labelled_alert(ait, source, tmp_path):
+    out = tmp_path / "stream.jsonl.gz"
+    assert ait.write_stream(*source, ("toy",), out) == 5
+    loaded = dataset.load(out)
+    assert [ex.id for ex in loaded] == [f"toy-{n}" for n in range(5)]
+    assert all(ex.weight == 1.0 for ex in loaded)

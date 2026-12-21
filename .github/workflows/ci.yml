@@ -126,7 +126,7 @@ jobs:
           path: data/real/source
           key: ait-ads-${{ hashFiles('scripts/build_ait_dataset.py') }}
       - name: Build the labelled sets
-        run: python3 scripts/build_ait_dataset.py
+        run: python3 scripts/build_ait_dataset.py --stream
       - name: Score models trained on generated alerts only
         run: |
           mkdir -p reports
@@ -145,6 +145,13 @@ jobs:
         run: |
           alert-triage eval -c ml -q --min-macro-f1 0.85 --max-dangerous-misses 1 \
             | tee reports/golden-mixed.txt
+      - name: Group the whole stream into incidents
+        run: |
+          alert-triage incidents --config config/ait.toml \
+            --dataset data/real/ait-eval-stream.jsonl.gz | tee reports/incidents-baseline.txt
+          alert-triage incidents -c ml --config config/ait.toml \
+            --dataset data/real/ait-eval-stream.jsonl.gz --json reports/incidents-ml.json \
+            --min-caught 0.95 --max-tickets 50 | tee reports/incidents-ml.txt
       - name: Job summary
         if: always()
         run: |
@@ -154,6 +161,8 @@ jobs:
             echo '## Real alerts, ML trained on other real networks plus generated alerts'
             echo '```'; cat reports/real-ml.txt; echo '```'
             echo '## Golden set, same model'; echo '```'; cat reports/golden-mixed.txt; echo '```'
+            echo '## Incidents: every real alert grouped, baseline then the same ML model'
+            echo '```'; cat reports/incidents-baseline.txt reports/incidents-ml.txt; echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()

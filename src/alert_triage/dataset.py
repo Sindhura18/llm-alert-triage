@@ -10,6 +10,7 @@ a set keeps a sample of a much larger stream (default 1).
 
 from __future__ import annotations
 
+import gzip
 import json
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -39,7 +40,10 @@ class LabelledAlert:
 
 
 def iter_jsonl(path: Path | str) -> Iterator[LabelledAlert]:
-    with Path(path).open(encoding="utf-8") as fh:
+    """Read a ``.jsonl`` file, or a gzipped one ending in ``.gz``."""
+    path = Path(path)
+    opener = gzip.open if path.suffix == ".gz" else open
+    with opener(path, "rt", encoding="utf-8") as fh:
         for lineno, line in enumerate(fh, start=1):
             line = line.strip()
             if not line:

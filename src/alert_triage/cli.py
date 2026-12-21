@@ -1,4 +1,5 @@
-"""Command line: ``alert-triage classify | watch | serve | eval | compare | generate | train``."""
+"""Command line: ``alert-triage classify | watch | serve | eval | incidents | compare | generate |
+train``."""
 
 from __future__ import annotations
 
@@ -11,12 +12,14 @@ import random
 import signal
 import sys
 from collections.abc import Sequence
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 from alert_triage import classifiers, dataset, synth
 from alert_triage.config import DEFAULT_CONFIG, TriageContext
 from alert_triage.evaluation import evaluate, format_comparison, format_report
+from alert_triage.incidents import format_incident_report, score_incidents
 from alert_triage.models import Alert, Label
 from alert_triage.service import Triage, feed, follow, make_server, watch
 
@@ -148,6 +151,32 @@ def cmd_eval(args: argparse.Namespace) -> int:
     return 1 if failures else 0
 
 
+def cmd_incidents(args: argparse.Namespace) -> int:
+    clf = classifiers.build(args.classifier, TriageContext.load(args.config))
+    examples = dataset.load(args.dataset)
+    y_pred = [v.label for v in clf.classify_batch([ex.alert for ex in examples])]
+    report = score_incidents(
+        clf.name,
+        examples,
+        y_pred,
+        gap=timedelta(minutes=args.gap),
+        max_span=timedelta(minutes=args.max_span),
+    )
+    print(format_incident_report(report))
+    if args.json:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        args.json.write_text(json.dumps(report.to_dict(), indent=2) + "\n")
+
+    failures = []
+    if args.min_caught is not None and report.caught < args.min_caught:
+        failures.append(f"attack incidents caught {report.caught:.3f} < {args.min_caught:.3f}")
+    if args.max_tickets is not None and report.tickets > args.max_tickets:
+        failures.append(f"{report.tickets} tickets > {args.max_tickets}")
+    for f in failures:
+        print(f"QUALITY GATE FAILED: {f}", file=sys.stderr)
+    return 1 if failures else 0
+
+
 def cmd_compare(args: argparse.Namespace) -> int:
     ctx = TriageContext.load(args.config)
     examples = dataset.load(args.dataset)
@@ -273,6 +302,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="fail if a smaller (weighted) share of benign alerts is closed",
     )
     p.set_defaults(func=cmd_eval)
+
+    p = sub.add_parser(
+        "incidents", help="group a labelled alert stream into incidents and score the tickets"
+    )
+    _add_common(p)
+    p.add_argument(
+        "--dataset", type=Path, required=True, help="every alert, unsampled (.jsonl or .jsonl.gz)"
+    )
+    p.add_argument("--gap", type=float, default=30, help="minutes of quiet that close an incident")
+    p.add_argument(
+        "--max-span",
+        type=float,
+        default=60,
+        help="minutes after which a quiet (not escalated) incident is closed",
+    )
+    p.add_argument("--json", type=Path, help="also write the report as JSON")
+    p.add_argument("--min-caught", type=float, help="fail if fewer attack incidents are caught")
+    p.add_argument("--max-tickets", type=int, help="fail if more incidents reach an analyst")
+    p.set_defaults(func=cmd_incidents)
 
     p = sub.add_parser("compare", help="score several classifiers side by side")
     p.add_argument(

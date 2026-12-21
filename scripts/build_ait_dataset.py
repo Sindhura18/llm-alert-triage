@@ -26,6 +26,10 @@ give each kept alert a ``weight``: how many alerts it stands for. Four
 scenarios go to the evaluation set and the other four to a training set, so
 nothing is scored on a network it was trained on.
 
+``--stream`` also writes every labelled evaluation alert, unsampled, to
+``ait-eval-stream.jsonl.gz`` for ``alert-triage incidents``, which needs the
+alerts as they arrived to group them over time.
+
     python3 scripts/build_ait_dataset.py            # download (~100 MB) and build
     python3 scripts/build_ait_dataset.py --help
 
@@ -37,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gzip
 import hashlib
 import heapq
 import io
@@ -46,6 +51,7 @@ import sys
 import urllib.request
 import zipfile
 from collections import Counter, defaultdict, deque
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -115,17 +121,11 @@ def epoch(doc: dict[str, Any]) -> int:
     return int(datetime.fromisoformat(doc["@timestamp"].replace("Z", "+00:00")).timestamp())
 
 
-def build_scenario(
-    ads_zip: Path, labels_zip: Path, scenario: str, per_group: int
-) -> tuple[list[dict[str, Any]], Counter[str]]:
+def labelled_alerts(
+    ads_zip: Path, labels_zip: Path, scenario: str, stats: Counter[str]
+) -> Iterator[tuple[int, str, str, dict[str, Any]]]:
+    """(position, label, attack step, alert) for every labelled alert, in file order."""
     index = load_labels(labels_zip, scenario)
-    stats: Counter[str] = Counter()
-    # Per group, a max-heap (by negated hash) of the per_group smallest hashes:
-    # a fixed sample, independent of file order, without holding every alert.
-    groups: dict[tuple[str, str, str], list[tuple[int, int, str, dict[str, Any]]]] = defaultdict(
-        list
-    )
-    totals: Counter[tuple[str, str, str]] = Counter()
     with zipfile.ZipFile(ads_zip) as zf, zf.open(f"{scenario}_wazuh.json") as raw:
         for n, line in enumerate(io.TextIOWrapper(raw, encoding="utf-8")):
             doc = json.loads(line)
@@ -140,30 +140,46 @@ def build_scenario(
                 stats["ambiguous"] += 1
                 continue
             stats[label] += 1
-            key = (str(rule.get("id")), str(rule.get("description")), label)
-            totals[key] += 1
-            h = int(hashlib.sha1(f"{scenario}/{n}".encode()).hexdigest(), 16)
-            heap = groups[key]
-            if len(heap) < per_group:
-                heapq.heappush(heap, (-h, n, event_label, doc))
-            elif -h > heap[0][0]:
-                heapq.heapreplace(heap, (-h, n, event_label, doc))
+            yield n, label, event_label, doc
+
+
+def rationale(scenario: str, label: str, event_label: str) -> str:
+    if label == "actionable":
+        return f"AIT-ADS {scenario}: attack step {event_label}"
+    return f"AIT-ADS {scenario}: outside every attack phase"
+
+
+def build_scenario(
+    ads_zip: Path, labels_zip: Path, scenario: str, per_group: int
+) -> tuple[list[dict[str, Any]], Counter[str]]:
+    stats: Counter[str] = Counter()
+    # Per group, a max-heap (by negated hash) of the per_group smallest hashes:
+    # a fixed sample, independent of file order, without holding every alert.
+    groups: dict[tuple[str, str, str], list[tuple[int, int, str, dict[str, Any]]]] = defaultdict(
+        list
+    )
+    totals: Counter[tuple[str, str, str]] = Counter()
+    for n, label, event_label, doc in labelled_alerts(ads_zip, labels_zip, scenario, stats):
+        rule = doc.get("rule") or {}
+        key = (str(rule.get("id")), str(rule.get("description")), label)
+        totals[key] += 1
+        h = int(hashlib.sha1(f"{scenario}/{n}".encode()).hexdigest(), 16)
+        heap = groups[key]
+        if len(heap) < per_group:
+            heapq.heappush(heap, (-h, n, event_label, doc))
+        elif -h > heap[0][0]:
+            heapq.heapreplace(heap, (-h, n, event_label, doc))
 
     records = []
     for key, heap in groups.items():
         label = key[2]
         weight = totals[key] / len(heap)
         for _, n, event_label, doc in sorted(heap, key=lambda e: e[1]):
-            rationale = (
-                f"AIT-ADS {scenario}: attack step {event_label}"
-                if label == "actionable"
-                else f"AIT-ADS {scenario}: outside every attack phase"
-            )
             records.append(
                 {
                     "id": f"{scenario}-{n}",
                     "label": label,
-                    "rationale": rationale,
+                    "rationale": rationale(scenario, label, event_label),
                     "weight": round(weight, 3),
                     "alert": doc,
                 }
@@ -180,6 +196,25 @@ def write(records: list[dict[str, Any]], path: Path, seed: int) -> None:
             fh.write(json.dumps(r, separators=(",", ":")) + "\n")
 
 
+def write_stream(ads_zip: Path, labels_zip: Path, scenarios: tuple[str, ...], path: Path) -> int:
+    """Every labelled alert of the scenarios, unsampled, for incident grouping."""
+    count = 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(path, "wt", encoding="utf-8") as fh:
+        for scenario in scenarios:
+            stats: Counter[str] = Counter()
+            for n, label, event_label, doc in labelled_alerts(ads_zip, labels_zip, scenario, stats):
+                record = {
+                    "id": f"{scenario}-{n}",
+                    "label": label,
+                    "rationale": rationale(scenario, label, event_label),
+                    "alert": doc,
+                }
+                fh.write(json.dumps(record, separators=(",", ":")) + "\n")
+                count += 1
+    return count
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     p.add_argument("--cache", type=Path, default=Path("data/real/source"), help="downloads")
@@ -188,6 +223,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--seed", type=int, default=42, help="shuffle seed for the output order")
     p.add_argument(
         "--eval-only", action="store_true", help="skip the training set (four large scenarios)"
+    )
+    p.add_argument(
+        "--stream",
+        action="store_true",
+        help="also write every labelled evaluation alert, unsampled (for incidents)",
     )
     args = p.parse_args(argv)
 
@@ -209,6 +249,10 @@ def main(argv: list[str] | None = None) -> int:
             )
         write(records, args.out / filename, args.seed)
         print(f"wrote {len(records)} alerts to {args.out / filename}", file=sys.stderr)
+    if args.stream:
+        path = args.out / "ait-eval-stream.jsonl.gz"
+        count = write_stream(ads, labels, EVAL_SCENARIOS, path)
+        print(f"wrote {count} alerts to {path}", file=sys.stderr)
     return 0
 
 
