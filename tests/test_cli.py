@@ -89,3 +89,19 @@ def test_quality_gates_on_triage_view(capsys):
     assert main(["eval", "-q", "--min-attacks-caught", "0.99"]) == 1
     assert "attacks caught" in capsys.readouterr().err
     assert main(["eval", "-q", "--min-noise-closed", "0.5"]) == 0
+
+
+def test_incidents_groups_a_stream_and_gates_on_tickets(tmp_path, capsys):
+    # The golden set has timestamps and labels, so it works as a small stream.
+    out = tmp_path / "incidents.json"
+    args = ["incidents", "--dataset", str(GOLDEN), "--config", str(CONFIG)]
+    assert main([*args, "--json", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert "per incident" in text and "attack incidents:" in text
+    report = json.loads(out.read_text())
+    assert report["alerts"] == 30
+    assert 0 < report["tickets"] <= report["alerts_to_analyst"]
+
+    assert main([*args, "--max-tickets", "0"]) == 1
+    assert "QUALITY GATE FAILED" in capsys.readouterr().err
+    assert main([*args, "--min-caught", "0.5"]) == 0

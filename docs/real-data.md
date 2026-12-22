@@ -10,7 +10,7 @@ AIT-ADS is the output of a real Wazuh manager, with Suricata alerts relayed thro
 - Paper: Landauer, Skopik, Wurzenberger. *Introducing a New Alert Data Set for Multi-Step Attack Analysis.* CSET 2024. [doi:10.1145/3675741.3675748](https://doi.org/10.1145/3675741.3675748).
 - Per-alert labels: [ait-aecid/alert-data-set](https://github.com/ait-aecid/alert-data-set) (`alerts_csv/`).
 
-None of it is stored in this repo. `make real-data` (or `python3 scripts/build_ait_dataset.py`) downloads about 100 MB, checks the MD5 sums and writes `data/real/ait-eval.jsonl` and `data/real/ait-train.jsonl`, which are git-ignored.
+None of it is stored in this repo. `make real-data` (or `python3 scripts/build_ait_dataset.py --stream`) downloads about 100 MB, checks the MD5 sums and writes `data/real/ait-eval.jsonl`, `data/real/ait-train.jsonl` and, for [incidents](incidents.md), every labelled evaluation alert unsampled in `data/real/ait-eval-stream.jsonl.gz`. All are git-ignored.
 
 ## Labels
 
@@ -70,7 +70,7 @@ What this shows:
 
 Almost all of the attack volume the real-only models miss is one event. During the DNS exfiltration in the santos network, Suricata raised 25,707 "ET INFO Observed DNS Query to .biz TLD" alerts. Staff traffic raises the same alert, and every one of those alerts looks harmless on its own. The mixed models catch it only because they learned that `.biz` queries are suspicious, which is true in this data but is not a reliable signal.
 
-No single-alert classifier can reliably see exfiltration, because the evidence is the volume: thousands of queries from one host in an hour. That needs alerts grouped over time per host or source, which is the next thing on the roadmap.
+No single-alert classifier can reliably see exfiltration, because the evidence is the volume: thousands of queries from one host in an hour. Grouping alerts into incidents turns it into two tickets; see [incidents.md](incidents.md).
 
 ## Other findings from real data
 

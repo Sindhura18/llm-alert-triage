@@ -1,5 +1,6 @@
 """Checks on the evaluation set itself: well-formed, balanced and synthetic."""
 
+import gzip
 import ipaddress
 import json
 import re
@@ -53,3 +54,10 @@ def test_bad_line_reports_location(tmp_path):
     bad.write_text(good + "\n" + json.dumps({"id": "x", "label": "maybe", "alert": {}}) + "\n")
     with pytest.raises(ValueError, match=r"bad\.jsonl:2"):
         dataset.load(bad)
+
+
+def test_loads_gzipped_files(tmp_path):
+    packed = tmp_path / "golden.jsonl.gz"
+    with gzip.open(packed, "wt", encoding="utf-8") as fh:
+        fh.write(GOLDEN.read_text())
+    assert [ex.id for ex in dataset.load(packed)] == [ex.id for ex in dataset.load(GOLDEN)]
