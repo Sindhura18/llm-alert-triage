@@ -56,7 +56,7 @@ make lab        # builds and starts the lab, then follows verdicts live (Ctrl-C 
 | `api` | The triage API with the ML model built in |
 | `feed` | Follows Wazuh's `alerts.json` and prints each alert and its verdict as they happen |
 
-For every alert of level 3 or above, Wazuh calls the API, and the verdict comes back into Wazuh as a new alert (rules 111001/111002/111003). Example output, times in your local zone:
+For every alert of level 3 or above, Wazuh calls the API, and the verdict comes back into Wazuh as a new alert (rules 111001/111002/111003). The API also groups alerts into [incidents](#incidents) as they arrive. The first escalated alert of an incident is a **new ticket** at full level (111012/111013). Later alerts of that ticket drop to a low level (111010/111011), so one attack is one loud alert. Example output, times in your local zone:
 
 ```
 11:48:02  alert              lab-db-01   rule 5763 (level 10)  sshd: brute force trying to get access to the system. Authentication failed.
@@ -76,9 +76,9 @@ Other lab commands:
 ```bash
 make lab-attack S=web_shell     # fire one scenario now (see: docker compose -f lab/compose.yml run --rm traffic python3 /lab/traffic.py list)
 make lab-feed                   # follow the feed again
-make lab-test                   # end-to-end check: fire six scenarios, expect the right verdicts
+make lab-test                   # end-to-end check: fire six scenarios, expect the right verdicts and one ticket per web shell
 make lab-down                   # stop and delete the lab
-open http://127.0.0.1:8080/metrics   # verdict counters from the API
+open http://127.0.0.1:8080/metrics   # verdict and ticket counters from the API
 ```
 
 `make lab` takes your Mac's time zone for "night" and "maintenance window" features. Override it with `TRIAGE_TIMEZONE=Europe/Berlin make lab`. To run the lab with an LLM instead, set `TRIAGE_CLASSIFIER=llm` (or `cascade`) and the `TRIAGE_LLM_*` variables before `make lab`.
@@ -277,6 +277,21 @@ make incidents    # all 320,489 real alerts from the evaluation networks, groupe
 | real networks + generated | **ml** | **51,609** | **31** | **24 of 25** | **99.9%** |
 
 With the best model, 51,609 alerts become 31 tickets: 24 for the four attacks and 7 false. The DNS exfiltration is two tickets. Grouping doesn't rescue a weak classifier: the baseline still raises 7,779 tickets. A volume check ("ten times louder than usual") was tried and dropped: the exfiltration runs steadily from the first hour of the data, so nothing marks it as louder than usual. CI gates the ML model at ≥ 0.95 attack incidents caught and ≤ 50 tickets. Details and the findings behind the rules are in [docs/incidents.md](docs/incidents.md).
+
+**Live.** `serve`, `watch` and `classify` group alerts the same way as they arrive; the offline scoring runs through the same code. Each verdict carries an `incident` block:
+
+```json
+"incident": {"id": "5f0c2a91-20261222T101503", "key": ["*", "203.0.113.10"], "alerts": 3, "label": "actionable", "status": "in-ticket"}
+```
+
+| `status` | Meaning | Wazuh rule (actionable / needs-context) |
+|---|---|---|
+| `new-ticket` | this alert made the incident a ticket | 111012 (12) / 111013 (7) |
+| `raised` | this alert raised a needs-context ticket to actionable | 111012 (12) |
+| `in-ticket` | more of an open ticket | 111010 (5) / 111011 (4) |
+| `quiet` | the incident isn't a ticket | 111003 (3) |
+
+Every verdict is still in Wazuh, just at a lower level once its ticket is open. `/metrics` counts tickets. Tune it with `--incident-gap` and `--incident-max-span` (minutes), or turn it off with `--no-incidents` or `TRIAGE_INCIDENTS=off`. Grouping state lives in memory: a restart starts fresh, and with several API workers each groups only the alerts it sees.
 
 ## LLM classifier
 

@@ -2,7 +2,12 @@
 
 Both paths produce the same output record::
 
-    {"triaged_at": "...", "alert": {<id, rule, agent summary>}, "triage": {<verdict>}}
+    {"triaged_at": "...", "alert": {<id, rule, agent summary>}, "triage": {<verdict>},
+     "incident": {"id": "...", "status": "new-ticket", "alerts": 3, ...}}
+
+``incident`` says which incident the alert was grouped into and what it did to
+it (see incidents.py), so a SIEM can raise one loud alert per ticket instead
+of one per alert. It is left out when grouping is off.
 """
 
 from __future__ import annotations
@@ -22,6 +27,8 @@ from pathlib import Path
 from typing import IO, Any
 
 from alert_triage.classifiers.base import Classifier
+from alert_triage.features import alert_time
+from alert_triage.incidents import IncidentTracker
 from alert_triage.models import Alert, Label
 
 log = logging.getLogger(__name__)
@@ -33,17 +40,29 @@ MAX_BATCH = 500
 class Triage:
     """A classifier plus the bookkeeping a long-running process needs."""
 
-    def __init__(self, classifier: Classifier, include_alert: bool = False) -> None:
+    def __init__(
+        self,
+        classifier: Classifier,
+        include_alert: bool = False,
+        incidents: IncidentTracker | None = None,
+    ) -> None:
         self.classifier = classifier
         self.include_alert = include_alert
+        self.incidents = incidents
         self.counts: Counter[str] = Counter()
         self._lock = threading.Lock()  # classifiers aren't promised to be thread-safe
 
     def record(self, doc: dict[str, Any]) -> dict[str, Any]:
         alert = Alert.from_wazuh(doc)
+        incident: dict[str, Any] | None = None
         with self._lock:
             verdict = self.classifier.classify(alert)
             self.counts[verdict.label.value] += 1
+            if self.incidents is not None:
+                # Live alerts without a timestamp are grouped by arrival time.
+                when = alert_time(alert) or datetime.now(UTC)
+                inc, status, _ = self.incidents.add(alert, verdict.label, when)
+                incident = {**inc.to_dict(), "status": status.value}
         out: dict[str, Any] = {
             "triaged_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "alert": {
@@ -56,6 +75,8 @@ class Triage:
             },
             "triage": verdict.to_dict(),
         }
+        if incident is not None:
+            out["incident"] = incident
         if self.include_alert:
             out["alert"]["raw"] = doc
         return out
@@ -201,6 +222,11 @@ def make_handler(triage: Triage, token: str | None) -> type[BaseHTTPRequestHandl
                 for label in Label:
                     n = triage.counts.get(label.value, 0)
                     lines.append(f'alert_triage_verdicts_total{{label="{label.value}"}} {n}')
+                if triage.incidents is not None:
+                    lines += [
+                        "# TYPE alert_triage_tickets_total counter",
+                        f"alert_triage_tickets_total {triage.incidents.tickets}",
+                    ]
                 self._send(HTTPStatus.OK, ("\n".join(lines) + "\n").encode(), "text/plain")
             else:
                 self._send(HTTPStatus.NOT_FOUND, {"error": "not found"})
@@ -291,6 +317,12 @@ def format_verdict(doc: dict[str, Any], colour: bool = False) -> str | None:
         f"  {source.get('description', '')}"
     )
     reason = f"{'':<10}{verdict.get('reason', '')}  [{verdict.get('classifier', '')}]"
+    incident = verdict.get("incident")
+    if isinstance(incident, dict) and incident.get("status") != "quiet":
+        what = {"new-ticket": "NEW TICKET", "raised": "ticket raised"}.get(
+            str(incident.get("status")), "ticket"
+        )
+        reason += f"  {what} {incident.get('id', '?')} ({incident.get('alerts', '?')} alerts)"
     return f"{head}\n{DIM}{reason}{RESET}" if colour else f"{head}\n{reason}"
 
 

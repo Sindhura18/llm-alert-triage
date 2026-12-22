@@ -7,6 +7,7 @@ services:
     environment:
       TRIAGE_CLASSIFIER: ${TRIAGE_CLASSIFIER:-ml}
       TRIAGE_API_TOKEN: ${TRIAGE_API_TOKEN:-}
+      TRIAGE_INCIDENTS: ${TRIAGE_INCIDENTS:-on}
       TRIAGE_LLM_BASE_URL: ${TRIAGE_LLM_BASE_URL:-}
       TRIAGE_LLM_MODEL: ${TRIAGE_LLM_MODEL:-}
       TRIAGE_LLM_API_KEY: ${TRIAGE_LLM_API_KEY:-}
@@ -21,6 +22,7 @@ services:
     command: ["watch", "/alerts/alerts.json", "--out", "/out/triage.json", "--min-level", "${TRIAGE_MIN_LEVEL:-7}"]
     environment:
       TRIAGE_CLASSIFIER: ${TRIAGE_CLASSIFIER:-ml}
+      TRIAGE_INCIDENTS: ${TRIAGE_INCIDENTS:-on}
     # alerts.json is readable by the wazuh group only: pass its id (getent group wazuh).
     group_add:
       - "${WAZUH_GID:-999}"

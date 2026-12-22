@@ -19,7 +19,7 @@ from typing import Any
 from alert_triage import classifiers, dataset, synth
 from alert_triage.config import DEFAULT_CONFIG, TriageContext
 from alert_triage.evaluation import evaluate, format_comparison, format_report
-from alert_triage.incidents import format_incident_report, score_incidents
+from alert_triage.incidents import IncidentTracker, format_incident_report, score_incidents
 from alert_triage.models import Alert, Label
 from alert_triage.service import Triage, feed, follow, make_server, watch
 
@@ -42,8 +42,38 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_incident_options(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--no-incidents",
+        action="store_true",
+        default=os.environ.get("TRIAGE_INCIDENTS", "").lower() in ("0", "off", "no", "false"),
+        help="don't group alerts into incidents (or set TRIAGE_INCIDENTS=off)",
+    )
+    p.add_argument(
+        "--incident-gap", type=float, default=30, help="minutes of quiet that close an incident"
+    )
+    p.add_argument(
+        "--incident-max-span",
+        type=float,
+        default=60,
+        help="minutes after which a quiet (not escalated) incident is closed",
+    )
+
+
+def _tracker(args: argparse.Namespace) -> IncidentTracker | None:
+    if args.no_incidents:
+        return None
+    return IncidentTracker(
+        gap=timedelta(minutes=args.incident_gap),
+        max_span=timedelta(minutes=args.incident_max_span),
+    )
+
+
 def cmd_classify(args: argparse.Namespace) -> int:
-    triage = Triage(classifiers.build(args.classifier, TriageContext.load(args.config)))
+    triage = Triage(
+        classifiers.build(args.classifier, TriageContext.load(args.config)),
+        incidents=_tracker(args),
+    )
     with contextlib.ExitStack() as stack:
         source = (
             sys.stdin
@@ -60,6 +90,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
     triage = Triage(
         classifiers.build(args.classifier, TriageContext.load(args.config)),
         include_alert=args.include_alert,
+        incidents=_tracker(args),
     )
     stopping = False
 
@@ -103,7 +134,10 @@ def cmd_feed(args: argparse.Namespace) -> int:
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
-    triage = Triage(classifiers.build(args.classifier, TriageContext.load(args.config)))
+    triage = Triage(
+        classifiers.build(args.classifier, TriageContext.load(args.config)),
+        incidents=_tracker(args),
+    )
     token = os.environ.get("TRIAGE_API_TOKEN") or None
     server = make_server(triage, args.host, args.port, token)
     signal.signal(signal.SIGTERM, lambda *_: server.shutdown())
@@ -244,6 +278,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("classify", help="label alerts from a JSON Lines file or stdin")
     _add_common(p)
     p.add_argument("input", nargs="?", default="-", help="alerts.json (one alert per line)")
+    _add_incident_options(p)
     p.set_defaults(func=cmd_classify)
 
     p = sub.add_parser("watch", help="follow a Wazuh alerts.json and triage new alerts")
@@ -259,6 +294,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--from-start", action="store_true", help="also triage existing alerts")
     p.add_argument("--min-level", type=int, default=0, help="ignore alerts below this level")
     p.add_argument("--include-alert", action="store_true", help="copy the full alert into output")
+    _add_incident_options(p)
     p.set_defaults(func=cmd_watch)
 
     p = sub.add_parser("feed", help="print triage verdicts from alerts.json as they happen")
@@ -277,6 +313,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(p)
     p.add_argument("--host", default=os.environ.get("TRIAGE_HOST", "127.0.0.1"))
     p.add_argument("--port", type=int, default=int(os.environ.get("TRIAGE_PORT", "8080")))
+    _add_incident_options(p)
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("eval", help="score a classifier against a labelled set")

@@ -4,6 +4,8 @@ import pytest
 
 from alert_triage.dataset import LabelledAlert
 from alert_triage.incidents import (
+    IncidentTracker,
+    Status,
     format_incident_report,
     group,
     incident_key,
@@ -127,3 +129,52 @@ def test_score_incidents_counts_tickets_against_alerts():
     assert "attack incidents: 1 of 2 caught" in text
     assert "* / 10.0.0.7: 1 alerts" in text
     assert report.to_dict()["attack_incidents_caught_share"] == 0.5
+
+
+def test_tracker_reports_what_each_alert_did_to_its_ticket():
+    tracker = IncidentTracker()
+    statuses = [
+        tracker.add(alert(minute), label)[1]
+        for minute, label in [(0, B), (1, N), (2, B), (3, A), (4, A)]
+    ]
+    assert statuses == [
+        Status.QUIET,
+        Status.NEW_TICKET,
+        Status.IN_TICKET,
+        Status.RAISED,
+        Status.IN_TICKET,
+    ]
+    assert tracker.tickets == 1
+
+
+def test_tracker_incident_id_is_stable_and_differs_per_key():
+    tracker = IncidentTracker()
+    first, _, opened = tracker.add(alert(0), A)
+    again, _, opened_again = tracker.add(alert(1), A)
+    other, _, _ = tracker.add(alert(1, srcip="10.0.0.6"), A)
+    assert opened and not opened_again
+    assert first is again and first.id == again.id != other.id
+    assert first.id.endswith("-20261201T090000")
+    assert first.to_dict()["alerts"] == 2
+
+
+def test_tracker_forgets_closed_incidents():
+    tracker = IncidentTracker(gap=timedelta(minutes=30))
+    for i in range(1000):
+        tracker.add(alert(0, srcip=f"10.1.{i // 250}.{i % 250}"), B)
+    assert len(tracker.open) == 1000
+    for i in range(1000):
+        tracker.add(alert(120 + i / 100), B)  # two hours later, one busy key
+    assert len(tracker.open) == 1
+
+
+def test_group_and_tracker_agree():
+    alerts = [alert(m, srcip=ip) for m, ip in [(0, "a"), (5, "b"), (40, "a"), (41, "b"), (90, "a")]]
+    labels = [B, A, B, B, N]
+    batch = [inc.members for inc in group(alerts, labels)]
+    tracker = IncidentTracker()
+    live: dict[str, list[int]] = {}
+    for i, (a, lab) in enumerate(zip(alerts, labels, strict=True)):
+        inc, _, _ = tracker.add(a, lab)
+        live.setdefault(inc.id, []).append(i)
+    assert sorted(batch) == sorted(live.values())
