@@ -32,4 +32,40 @@
     <options>no_full_log</options>
   </rule>
 
+  <!-- Incidents. The API groups alerts into incidents (same source IP, or
+       same host and user, close in time) and says what each alert did to
+       its incident. The first escalated alert of an incident keeps its
+       level and names the ticket; later alerts of an open ticket drop to a
+       low level, so one attack is one loud alert, not hundreds. Siblings
+       are checked highest level first, so 111012/111013 come before
+       111010/111011. Verdicts without an incident (grouping off) stay on
+       111001-111003. -->
+  <rule id="111012" level="12">
+    <if_sid>111001</if_sid>
+    <field name="alert_triage.incident.status">^new-ticket$|^raised$</field>
+    <description>Triage: actionable, new ticket $(alert_triage.incident.id) - $(alert_triage.source.description) on $(alert_triage.source.host): $(alert_triage.reason)</description>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="111010" level="5">
+    <if_sid>111001</if_sid>
+    <field name="alert_triage.incident.status">^in-ticket$</field>
+    <description>Triage: actionable, more of ticket $(alert_triage.incident.id) ($(alert_triage.incident.alerts) alerts) - $(alert_triage.source.description) on $(alert_triage.source.host)</description>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="111013" level="7">
+    <if_sid>111002</if_sid>
+    <field name="alert_triage.incident.status">^new-ticket$</field>
+    <description>Triage: needs context, new ticket $(alert_triage.incident.id) - $(alert_triage.source.description) on $(alert_triage.source.host): $(alert_triage.reason)</description>
+    <options>no_full_log</options>
+  </rule>
+
+  <rule id="111011" level="4">
+    <if_sid>111002</if_sid>
+    <field name="alert_triage.incident.status">^in-ticket$</field>
+    <description>Triage: needs context, more of ticket $(alert_triage.incident.id) ($(alert_triage.incident.alerts) alerts) - $(alert_triage.source.description) on $(alert_triage.source.host)</description>
+    <options>no_full_log</options>
+  </rule>
+
 </group>

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from alert_triage.classifiers.rules import RuleBasedClassifier
+from alert_triage.incidents import IncidentTracker
 from alert_triage.service import Triage, make_server
 
 SCRIPT = Path(__file__).resolve().parents[1] / "wazuh" / "integrations" / "custom-alert-triage.py"
@@ -36,7 +37,8 @@ def integration(monkeypatch, tmp_path):
 
 @pytest.fixture
 def api(context):
-    server = make_server(Triage(RuleBasedClassifier(context)), "127.0.0.1", 0, token="t0ken")
+    triage = Triage(RuleBasedClassifier(context), incidents=IncidentTracker())
+    server = make_server(triage, "127.0.0.1", 0, token="t0ken")
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_port}/v1/classify"
     server.shutdown()
@@ -62,6 +64,14 @@ def test_verdict_reaches_the_queue(integration, api, golden):
     assert event["integration"] == "alert-triage"
     assert event["alert_triage"]["label"] == "actionable"
     assert event["alert_triage"]["source"]["rule_id"] == "110101"
+    incident = event["alert_triage"]["incident"]
+    assert incident["status"] == "new-ticket" and incident["alerts"] == 1
+
+    # The same alert again joins the open ticket.
+    assert module.main(["x", _alert_file(tmp_path, doc), "t0ken", api]) == 0
+    again = json.loads(receiver.recv(65536).decode().split(":", 2)[2])
+    assert again["alert_triage"]["incident"]["status"] == "in-ticket"
+    assert again["alert_triage"]["incident"]["id"] == incident["id"]
 
 
 def test_own_verdicts_are_not_retriaged(integration, api):

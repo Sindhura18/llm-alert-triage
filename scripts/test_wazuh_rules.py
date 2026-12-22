@@ -32,7 +32,19 @@ SOURCE = {
     "agent": {"id": "000", "name": "lab-manager"},
     "predecoder": {"hostname": "lab-01"},
 }
-CASES = [("actionable", 111001, 12), ("needs-context", 111002, 7), ("benign", 111003, 3)]
+# (label, incident status or None for grouping off, expected rule, level)
+CASES = [
+    ("actionable", None, 111001, 12),
+    ("needs-context", None, 111002, 7),
+    ("benign", None, 111003, 3),
+    ("actionable", "new-ticket", 111012, 12),
+    ("actionable", "raised", 111012, 12),
+    ("actionable", "in-ticket", 111010, 5),
+    ("needs-context", "new-ticket", 111013, 7),
+    ("needs-context", "in-ticket", 111011, 4),
+    ("benign", "quiet", 111003, 3),
+    ("benign", "in-ticket", 111003, 3),
+]
 
 
 def logtest(line: str) -> list[tuple[int, int]]:
@@ -49,13 +61,17 @@ def logtest(line: str) -> list[tuple[int, int]]:
 
 def main() -> int:
     failed = 0
-    for label, rule_id, level in CASES:
-        verdict = {"triage": {"label": label, "reason": "test", "confidence": 0.9}}
-        event = json.dumps(integration.build_event(SOURCE, verdict))
+    for label, status, rule_id, level in CASES:
+        result: dict = {"triage": {"label": label, "reason": "test", "confidence": 0.9}}
+        if status:
+            result["incident"] = {"id": "0a1b2c3d-20261208T101500", "status": status, "alerts": 4}
+        event = json.dumps(integration.build_event(SOURCE, result))
         matches = logtest(event)
-        ok = (rule_id, level) in matches
+        # The rule that fired last is the alert Wazuh raises.
+        ok = bool(matches) and matches[-1] == (rule_id, level)
         failed += not ok
-        print(f"{'PASS' if ok else 'FAIL'}  {label}: expected {rule_id}/{level}, got {matches}")
+        name = f"{label}, {status or 'no incident'}"
+        print(f"{'PASS' if ok else 'FAIL'}  {name}: expected {rule_id}/{level}, got {matches}")
     return 1 if failed else 0
 
 

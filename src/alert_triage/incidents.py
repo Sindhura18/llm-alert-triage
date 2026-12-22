@@ -18,14 +18,19 @@ Grouping is deliberately simple, so an analyst can predict it:
 
 An incident's verdict is its most severe alert's verdict, so it reaches an
 analyst if any of its alerts would.
+
+``IncidentTracker`` applies these rules to alerts as they arrive (the live
+service); ``group`` runs a whole labelled stream through it (evaluation).
 """
 
 from __future__ import annotations
 
+import hashlib
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from enum import StrEnum
 from typing import Any
 
 from alert_triage.dataset import LabelledAlert
@@ -51,29 +56,118 @@ def incident_key(alert: Alert) -> tuple[str, str]:
     return host, alert.user or "-"
 
 
+class Status(StrEnum):
+    """What one alert did to its incident, from the analyst's point of view."""
+
+    QUIET = "quiet"  # the incident isn't a ticket (yet)
+    NEW_TICKET = "new-ticket"  # this alert made the incident a ticket
+    RAISED = "raised"  # this alert raised an open ticket from needs-context to actionable
+    IN_TICKET = "in-ticket"  # more of an open ticket
+
+
 @dataclass
 class Incident:
     key: tuple[str, str]
     first: datetime | None
     last: datetime | None
-    members: list[int] = field(default_factory=list)  # positions in the input
+    size: int = 0
+    members: list[int] = field(default_factory=list)  # positions in the input (batch only)
     label: Label = Label.BENIGN
     rules: set[str] = field(default_factory=set)
-
-    @property
-    def size(self) -> int:
-        return len(self.members)
 
     @property
     def escalated(self) -> bool:
         return self.label is not Label.BENIGN
 
-    def add(self, i: int, when: datetime | None, alert: Alert, label: Label) -> None:
-        self.members.append(i)
-        self.last = when
-        self.rules.add(alert.rule_id)
+    @property
+    def id(self) -> str:
+        """Stable for the incident's lifetime: its key and when it started."""
+        digest = hashlib.sha1("|".join(self.key).encode()).hexdigest()[:8]
+        return f"{digest}-{self.first:%Y%m%dT%H%M%S}" if self.first else digest
+
+    def add(self, when: datetime | None, rule_id: str, label: Label) -> Status:
+        before = self.label
+        self.size += 1
+        if when is not None and (self.last is None or when > self.last):
+            self.last = when
+        self.rules.add(rule_id)
         if SEVERITY[label] > SEVERITY[self.label]:
             self.label = label
+        if not self.escalated:
+            return Status.QUIET
+        if before is Label.BENIGN:
+            return Status.NEW_TICKET
+        return Status.RAISED if self.label is not before else Status.IN_TICKET
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "key": list(self.key),
+            "first": self.first.isoformat(timespec="seconds") if self.first else None,
+            "alerts": self.size,
+            "label": self.label.value,
+        }
+
+
+class IncidentTracker:
+    """Groups alerts into incidents as they arrive; the rules are in the module docstring.
+
+    Holds only open incidents: one whose key has been quiet for longer than
+    ``gap`` is dropped, so memory follows the number of active keys.
+    """
+
+    def __init__(
+        self, gap: timedelta = timedelta(minutes=30), max_span: timedelta = timedelta(hours=1)
+    ) -> None:
+        self.gap = gap
+        self.max_span = max_span
+        self.open: dict[tuple[str, str], Incident] = {}
+        self.tickets = 0
+        self._latest: datetime | None = None
+        self._since_prune = 0
+
+    def add(
+        self, alert: Alert, label: Label, when: datetime | None = None
+    ) -> tuple[Incident, Status, bool]:
+        """File one alert. Returns its incident, what it did to it, and whether it opened it.
+
+        ``when`` defaults to the alert's own timestamp; an alert with neither
+        is an incident of its own.
+        """
+        when = when or alert_time(alert)
+        key = incident_key(alert)
+        if when is None:
+            alone = Incident(key, None, None)
+            status = alone.add(None, alert.rule_id, label)
+            self.tickets += status is Status.NEW_TICKET
+            return alone, status, True
+        current = self.open.get(key)
+        opened = (
+            current is None
+            or current.first is None
+            or current.last is None
+            or when - current.last > self.gap
+            or (not current.escalated and when - current.first >= self.max_span)
+        )
+        inc = Incident(key, when, when) if opened or current is None else current
+        if opened:
+            self.open[key] = inc
+        status = inc.add(when, alert.rule_id, label)
+        self.tickets += status is Status.NEW_TICKET
+        self._prune(when)
+        return inc, status, opened
+
+    def _prune(self, when: datetime) -> None:
+        if self._latest is None or when > self._latest:
+            self._latest = when
+        self._since_prune += 1
+        if self._since_prune < 1000:
+            return
+        self._since_prune = 0
+        cutoff = self._latest - self.gap
+        self.open = {
+            k: inc for k, inc in self.open.items() if inc.last is not None and inc.last >= cutoff
+        }
 
 
 def group(
@@ -84,32 +178,21 @@ def group(
 ) -> list[Incident]:
     """Group alerts, each with its predicted label, into incidents.
 
-    Alerts without a timestamp each become their own incident.
+    Alerts are filed in time order through the same tracker the live service
+    uses. Alerts without a timestamp each become their own incident.
     """
     if len(alerts) != len(labels):
         raise ValueError("alerts and labels differ in length")
+    tracker = IncidentTracker(gap, max_span)
     times = [alert_time(a) for a in alerts]
-    open_: dict[tuple[str, str], Incident] = {}
+    timed = sorted((t, i) for i, t in enumerate(times) if t is not None)
+    untimed = [i for i, t in enumerate(times) if t is None]
     incidents: list[Incident] = []
-    for when, i in sorted((t, i) for i, t in enumerate(times) if t is not None):
-        key = incident_key(alerts[i])
-        inc = open_.get(key)
-        if (
-            inc is None
-            or inc.first is None
-            or inc.last is None
-            or when - inc.last > gap
-            or (not inc.escalated and when - inc.first >= max_span)
-        ):
-            inc = Incident(key, when, when)
-            open_[key] = inc
+    for when, i in [*timed, *((None, i) for i in untimed)]:
+        inc, _, opened = tracker.add(alerts[i], labels[i], when)
+        if opened:
             incidents.append(inc)
-        inc.add(i, when, alerts[i], labels[i])
-    for i, t in enumerate(times):
-        if t is None:
-            inc = Incident(incident_key(alerts[i]), None, None)
-            inc.add(i, None, alerts[i], labels[i])
-            incidents.append(inc)
+        inc.members.append(i)
     return incidents
 
 

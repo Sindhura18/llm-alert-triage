@@ -53,6 +53,12 @@ The DNS exfiltration, which no single alert reveals, is two tickets.
 
 The one attack incident missed is four "HTTP unable to match response to request" alerts during password cracking. Nothing in those alerts says attack.
 
+## Live
+
+The API, `watch` and `classify` use the same rules as alerts arrive (`IncidentTracker`). `alert-triage incidents` runs the whole stream through that same tracker, so the live and the scored grouping can't drift apart. Each verdict says what it did to its incident: `new-ticket`, `raised`, `in-ticket` or `quiet`. In Wazuh, the first escalated alert of an incident is raised at full level and names the ticket. The rest of that ticket's alerts drop to level 5 (actionable) or 4 (needs context), so one attack is one loud alert. The lab's smoke test checks this with the web shell, whose three requests must become one ticket.
+
+The tracker keeps only open incidents and forgets a key once it has been quiet for longer than the gap. State lives in memory, so a restart starts fresh, and several API workers would each group only their own alerts.
+
 ## What grouping doesn't do
 
 - **It doesn't make a weak classifier good.** The baseline and the generated-only model escalate most noise, so grouping turns 120,000 alerts into 7,700 tickets, which is still unusable. Grouping multiplies a good classifier's value; it can't replace one.

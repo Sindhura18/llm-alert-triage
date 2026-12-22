@@ -56,20 +56,25 @@ def build_event(alert: dict, result: dict) -> dict:
     host = agent.get("name", "")
     if agent.get("id", "000") == "000":
         host = (alert.get("predecoder") or {}).get("hostname") or host
-    return {
-        "integration": "alert-triage",
-        "alert_triage": {
-            **result["triage"],
-            "source": {
-                "alert_id": alert.get("id", ""),
-                "rule_id": str(rule.get("id", "")),
-                "rule_level": rule.get("level", 0),
-                "description": rule.get("description", ""),
-                "agent": agent.get("name", ""),
-                "host": host,
-            },
+    verdict = {
+        **result["triage"],
+        "source": {
+            "alert_id": alert.get("id", ""),
+            "rule_id": str(rule.get("id", "")),
+            "rule_level": rule.get("level", 0),
+            "description": rule.get("description", ""),
+            "agent": agent.get("name", ""),
+            "host": host,
         },
     }
+    # Which incident the API grouped the alert into, so the rules can raise
+    # one loud alert per ticket (alert_triage_rules.xml, 111010-111013).
+    incident = result.get("incident")
+    if isinstance(incident, dict):
+        verdict["incident"] = {
+            k: incident.get(k) for k in ("id", "status", "alerts", "label") if k in incident
+        }
+    return {"integration": "alert-triage", "alert_triage": verdict}
 
 
 def send_event(event: dict, agent: dict | None) -> None:

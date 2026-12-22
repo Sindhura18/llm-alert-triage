@@ -8,12 +8,13 @@ import urllib.request
 import pytest
 
 from alert_triage.classifiers.rules import RuleBasedClassifier
+from alert_triage.incidents import IncidentTracker
 from alert_triage.service import Triage, follow, is_triage_result, make_server, watch
 
 
 @pytest.fixture
 def triage(context):
-    return Triage(RuleBasedClassifier(context))
+    return Triage(RuleBasedClassifier(context), incidents=IncidentTracker())
 
 
 def test_record_shape(triage, ssh_success_doc):
@@ -23,6 +24,24 @@ def test_record_shape(triage, ssh_success_doc):
     assert rec["triage"]["label"] in {"actionable", "benign", "needs-context"}
     assert "raw" not in rec["alert"]
     assert triage.counts[rec["triage"]["label"]] == 1
+    assert rec["incident"]["key"] == ["*", "203.0.113.5"]
+    assert rec["incident"]["alerts"] == 1
+
+
+def test_records_from_one_source_share_a_ticket(triage, golden):
+    doc = golden[0].alert.raw  # A01, actionable
+    first, second = triage.records([doc, doc])
+    assert first["triage"]["label"] == "actionable"
+    assert first["incident"]["status"] == "new-ticket"
+    assert second["incident"]["status"] == "in-ticket"
+    assert second["incident"]["id"] == first["incident"]["id"]
+    assert second["incident"]["alerts"] == 2
+    assert triage.incidents.tickets == 1
+
+
+def test_grouping_can_be_turned_off(context, ssh_success_doc):
+    rec = Triage(RuleBasedClassifier(context)).record(ssh_success_doc)
+    assert "incident" not in rec
 
 
 def test_watch_skips_junk_own_verdicts_and_low_levels(triage, ssh_success_doc):
@@ -148,19 +167,20 @@ def test_api_rejects_bad_requests(api, body, token, code):
     assert exc.value.code == code
 
 
-def test_health_and_metrics(api, ssh_success_doc):
+def test_health_and_metrics(api, golden):
     with urllib.request.urlopen(f"{api}/healthz", timeout=5) as resp:
         assert json.load(resp)["classifier"] == "baseline"
-    _post(f"{api}/v1/classify", ssh_success_doc)
+    _post(f"{api}/v1/classify", golden[0].alert.raw)
     with urllib.request.urlopen(f"{api}/metrics", timeout=5) as resp:
         text = resp.read().decode()
     assert 'alert_triage_verdicts_total{label="needs-context"}' in text
+    assert "alert_triage_tickets_total 1" in text
     with pytest.raises(urllib.error.HTTPError) as exc:
         urllib.request.urlopen(f"{api}/nope", timeout=5)
     assert exc.value.code == 404
 
 
-def _verdict_alert(label="actionable", confidence="0.94"):
+def _verdict_alert(label="actionable", confidence="0.94", incident=None):
     # Shape of a verdict alert as Wazuh writes it (JSON-decoded numbers arrive as strings).
     return {
         "timestamp": "2026-12-08T06:18:05.120+0000",
@@ -179,6 +199,7 @@ def _verdict_alert(label="actionable", confidence="0.94"):
                     "agent": "lab-manager",
                     "host": "lab-db-01",
                 },
+                **({"incident": incident} if incident else {}),
             },
         },
     }
@@ -196,6 +217,21 @@ def test_format_verdict(monkeypatch):
     assert format_verdict({"rule": {"id": "5715"}}) is None
     assert "?" in format_verdict(_verdict_alert(confidence="n/a"))
     assert "\033[" in format_verdict(_verdict_alert(), colour=True)
+    assert "ticket" not in reason
+
+
+def test_format_verdict_names_the_ticket():
+    from alert_triage.service import format_verdict
+
+    ticket = {"id": "0a1b2c3d-20261208T061800", "status": "new-ticket", "alerts": "1"}
+    reason = format_verdict(_verdict_alert(incident=ticket)).splitlines()[1]
+    assert "NEW TICKET 0a1b2c3d-20261208T061800 (1 alerts)" in reason
+    more = {**ticket, "status": "in-ticket", "alerts": "5"}
+    assert "ticket 0a1b2c3d-20261208T061800 (5 alerts)" in format_verdict(
+        _verdict_alert(incident=more)
+    )
+    quiet = {**ticket, "status": "quiet"}
+    assert "ticket" not in format_verdict(_verdict_alert(incident=quiet))
 
 
 def test_feed_shows_verdicts_and_optionally_alerts(ssh_success_doc):
