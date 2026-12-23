@@ -320,7 +320,7 @@ lab/                 live lab: Wazuh image, lab rules, traffic generator, compos
 wazuh/               integration script, verdict rules, ossec.conf snippet
 deploy/              systemd units for a native install
 data/eval/           labelled evaluation set (JSON Lines)
-docs/                labelling guide, real-data and incident method and results
+docs/                labelling guide, model card, datasheet, real-data and incident results
 scripts/             AIT Alert Data Set builder, Wazuh rule checks
 tests/               unit tests, including checks that the data stays synthetic
 ```
@@ -350,6 +350,16 @@ Every push and pull request runs:
 - [x] Score on real alerts (AIT Alert Data Set) from networks the models never saw
 - [x] Group alerts per source and host over time, so floods like DNS exfiltration are one ticket
 - [ ] Grow the golden set and add a second labeller to measure agreement
+
+## Model card and datasheet
+
+[docs/model-card.md](docs/model-card.md) describes the recommended model in the standard model-card format:
+- intended and out-of-scope uses
+- metrics and results per network
+- ethical considerations and caveats
+- how the project lines up with the NIST AI Risk Management Framework
+
+[docs/datasheet.md](docs/datasheet.md) answers the *Datasheets for Datasets* questions for every dataset used: what it is, how it was collected and labelled, its licence, and its known issues.
 
 ## Limitations
 
