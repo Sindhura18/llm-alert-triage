@@ -337,6 +337,7 @@ Every push and pull request runs:
 - a Docker build, the offline eval inside the image, and an API smoke test against the running container
 - the live lab: real Wazuh manager, scenarios fired as log lines, and a check that each produces the expected verdict alert through the integration
 - the verdict rules loaded into a real Wazuh manager (4.14.5): syntax check, then `wazuh-logtest` confirms each label fires its rule; the integration script is run with Wazuh's bundled Python
+- supply chain: `pip-audit` on the dependencies; a Trivy scan of the image that fails on fixable critical or high vulnerabilities; a CycloneDX SBOM as a build artifact; all actions pinned to commit SHAs and the base image to a digest. CodeQL and OpenSSF Scorecard run in their own workflows, and Dependabot proposes updates weekly. See [SECURITY.md](SECURITY.md).
 - gitleaks over the full history Locally, `pre-commit install` runs gitleaks and ruff before each commit.
 
 ## Roadmap
