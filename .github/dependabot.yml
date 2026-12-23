@@ -1,0 +1,22 @@
+# Weekly update PRs for everything this repo pins. Actions are pinned by
+# commit SHA; Dependabot updates the SHA and the version comment together.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      python:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directories: [/, /lab]
+    schedule:
+      interval: weekly

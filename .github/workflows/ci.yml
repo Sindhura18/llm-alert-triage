@@ -12,8 +12,8 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -24,6 +24,20 @@ jobs:
           ruff format --check .
       - name: mypy
         run: mypy
+
+  audit:
+    # Known vulnerabilities in the installed dependencies (PyPI advisory database).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[ml]" pip-audit
+      - name: pip-audit
+        # The project itself isn't on PyPI, so skip it and audit what it pulls in.
+        run: pip-audit --skip-editable --progress-spinner off
 
   test:
     runs-on: ubuntu-latest
@@ -38,8 +52,8 @@ jobs:
             extras: "dev"
     name: test (${{ matrix.python-version }}, ${{ matrix.extras }})
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -49,8 +63,8 @@ jobs:
   test-dl:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -65,8 +79,8 @@ jobs:
     # if quality drops below its gate.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -104,7 +118,7 @@ jobs:
             echo '## ML'; echo '```'; cat reports/ml.txt; echo '```'
             echo '## DL'; echo '```'; cat reports/dl.txt; echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: eval-report
@@ -115,13 +129,13 @@ jobs:
     # Scored on four testbed networks that no model is trained on.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
       - run: pip install -e ".[ml]"
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: data/real/source
           key: ait-ads-${{ hashFiles('scripts/build_ait_dataset.py') }}
@@ -164,7 +178,7 @@ jobs:
             echo '## Incidents: every real alert grouped, baseline then the same ML model'
             echo '```'; cat reports/incidents-baseline.txt reports/incidents-ml.txt; echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: real-alerts-report
@@ -173,7 +187,7 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: docker build -t llm-alert-triage:ci .
       - name: Offline eval inside the image
         run: docker run --rm llm-alert-triage:ci eval -q -c ml --max-dangerous-misses 0
@@ -194,13 +208,33 @@ jobs:
           curl -sf http://127.0.0.1:8080/metrics
       - if: failure()
         run: docker logs api
+      - name: SBOM (CycloneDX) of the image
+        # Pinned by commit: this action's release tags were rewritten in a
+        # supply-chain attack in March 2026, so a tag alone is not enough.
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: llm-alert-triage:ci
+          format: cyclonedx
+          output: sbom.cdx.json
+      - name: Vulnerability scan of the image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: llm-alert-triage:ci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: sbom
+          path: sbom.cdx.json
 
   lab:
     # The whole live pipeline in a real Wazuh manager: log lines in, Wazuh
     # alerts, triage through the integration, verdict alerts back out.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Start the lab
         run: docker compose -f lab/compose.yml up -d --build --wait api wazuh
       - name: Fire scenarios and check verdicts
@@ -218,7 +252,7 @@ jobs:
     env:
       WAZUH_IMAGE: wazuh/wazuh-manager:4.14.5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Start Wazuh manager
         run: |
           docker run -d --name wazuh "$WAZUH_IMAGE"
@@ -259,10 +293,10 @@ jobs:
   secrets:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - uses: gitleaks/gitleaks-action@v2
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
