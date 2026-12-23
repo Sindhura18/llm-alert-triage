@@ -10,6 +10,11 @@ Configuration (environment variables):
 ``TRIAGE_LLM_API_KEY``    bearer token (optional for local servers)
 ``TRIAGE_LLM_REDACT``     ``1`` (default) to pseudonymise IPs, users and hosts
 ``TRIAGE_LLM_TIMEOUT``    request timeout in seconds (default 30)
+
+Alert text is attacker-controlled, so the model only ever sees it as fenced,
+untrusted data in its own message, its reply must be exactly one JSON
+verdict, and the verdict then passes the deterministic checks in
+``guardrails.py``. See docs/llm-security.md.
 """
 
 from __future__ import annotations
@@ -17,7 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
+import secrets
 import time
 import urllib.error
 import urllib.request
@@ -26,13 +31,15 @@ from importlib import resources
 from typing import Any
 
 from alert_triage.classifiers.base import Classifier
+from alert_triage.classifiers.rules import RuleBasedClassifier
 from alert_triage.config import TriageContext
+from alert_triage.guardrails import enforce
 from alert_triage.models import Alert, Label, Verdict
 from alert_triage.redaction import Redactor
 
 log = logging.getLogger(__name__)
 
-JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
+MAX_REPLY_CHARS = 4000
 RETRYABLE_STATUS = frozenset({408, 429, 500, 502, 503, 504})
 
 
@@ -83,8 +90,15 @@ class LLMClassifier(Classifier):
         self.settings = settings
         self.context = context or TriageContext()
         self.prompt_template = prompt_template or load_prompt()
+        self.floor = RuleBasedClassifier(self.context)
 
-    def build_prompt(self, alert: Alert) -> str:
+    def build_messages(self, alert: Alert, boundary: str | None = None) -> list[dict[str, str]]:
+        """System instructions, then the alert alone as fenced, untrusted data.
+
+        ``boundary`` is random per call, so text in the alert can't guess it
+        to close the fence early.
+        """
+        boundary = boundary or secrets.token_hex(8)
         ctx = self.context
         doc = alert.raw or {"rule": {"description": alert.description, "level": alert.level}}
         hints = {
@@ -102,17 +116,20 @@ class LLMClassifier(Classifier):
             accounts = ", ".join(sorted(ctx.service_accounts)) or "none"
             admins = ", ".join(sorted(ctx.admin_accounts)) or "none"
         payload = json.dumps({"alert": doc, "hints": hints}, indent=2, sort_keys=True)
-        return self.prompt_template.format(
+        system = self.prompt_template.format(
             trusted_networks=networks,
             service_accounts=accounts,
             admin_accounts=admins,
-            alert_json=payload,
+            boundary=boundary,
         )
+        user = f"<alert-{boundary}>\n{payload}\n</alert-{boundary}>"
+        return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
     def classify(self, alert: Alert) -> Verdict:
         try:
-            content = self._complete(self.build_prompt(alert))
-            return parse_verdict(content, classifier=f"{self.name}:{self.settings.model}")
+            content = self._complete(self.build_messages(alert))
+            verdict = parse_verdict(content, classifier=f"{self.name}:{self.settings.model}")
+            return enforce(alert, verdict, floor=self.floor.classify(alert))
         except LLMError as exc:
             # Never drop an alert because the model failed: hand it to a human.
             log.warning("LLM triage failed for alert %s: %s", alert.id, exc)
@@ -120,12 +137,12 @@ class LLMClassifier(Classifier):
                 Label.NEEDS_CONTEXT, f"LLM unavailable: {exc}", 0.0, f"{self.name}:error"
             )
 
-    def _complete(self, prompt: str) -> str:
+    def _complete(self, messages: list[dict[str, str]]) -> str:
         body = json.dumps(
             {
                 "model": self.settings.model,
                 "temperature": self.settings.temperature,
-                "messages": [{"role": "user", "content": prompt}],
+                "messages": messages,
             }
         ).encode()
         headers = {"Content-Type": "application/json"}
@@ -154,14 +171,23 @@ class LLMClassifier(Classifier):
 
 
 def parse_verdict(content: str, classifier: str = "llm") -> Verdict:
-    """Parse the model's reply, tolerating prose or code fences around the JSON."""
-    match = JSON_OBJECT.search(content)
-    if not match:
+    """Parse the model's reply: exactly one JSON object with a label.
+
+    Prose or code fences around it are tolerated. Two or more objects are
+    rejected rather than guessed between: a reply that echoes a verdict
+    planted in the alert must not be read as the model's own.
+    """
+    if len(content) > MAX_REPLY_CHARS:
+        raise LLMError(f"reply longer than {MAX_REPLY_CHARS} characters")
+    objects = _json_objects(content)
+    if not objects:
         raise LLMError("reply contained no JSON object")
+    if len(objects) > 1:
+        raise LLMError(f"reply contained {len(objects)} JSON objects, expected one")
+    obj = objects[0]
     try:
-        obj = json.loads(match.group(0))
         label = Label.parse(str(obj["label"]))
-    except (json.JSONDecodeError, KeyError, ValueError) as exc:
+    except (KeyError, ValueError) as exc:
         raise LLMError(f"could not parse verdict: {exc}") from exc
     try:
         confidence = min(max(float(obj.get("confidence", 0.5)), 0.0), 1.0)
@@ -169,3 +195,20 @@ def parse_verdict(content: str, classifier: str = "llm") -> Verdict:
         confidence = 0.5
     reason = str(obj.get("reason", "")).strip() or "no reason given"
     return Verdict(label, reason, confidence, classifier)
+
+
+def _json_objects(content: str) -> list[dict[str, Any]]:
+    """Every top-level JSON object in ``content``, in order."""
+    decoder = json.JSONDecoder()
+    found: list[dict[str, Any]] = []
+    i = content.find("{")
+    while i != -1:
+        try:
+            obj, end = decoder.raw_decode(content, i)
+        except json.JSONDecodeError:
+            i = content.find("{", i + 1)
+            continue
+        if isinstance(obj, dict):
+            found.append(obj)
+        i = content.find("{", end)
+    return found
